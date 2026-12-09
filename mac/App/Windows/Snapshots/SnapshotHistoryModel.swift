@@ -16,8 +16,14 @@ final class SnapshotHistoryModel {
     var drafts: [UUID: String] = [:]
     /// False until the first read finishes, so the list does not flash "no snapshots" while loading.
     private(set) var isLoaded = false
-    /// A failed read leaves the list empty and every button off, as in the Windows build.
+    /// A failed read leaves the list empty and every button off, as in the Windows build, except
+    /// Delete All for a damaged history.
     private(set) var loadFailed = false
+    private var loadError: (any Error)?
+
+    var canDeleteAll: Bool {
+        SnapshotPresentation.canDeleteAll(snapshotCount: snapshots.count, loadError: loadError)
+    }
 
     @ObservationIgnored private unowned let app: AppModel
 
@@ -40,11 +46,13 @@ final class SnapshotHistoryModel {
 
         do {
             snapshots = try await app.snapshots.list(path)
+            loadError = nil
             loadFailed = false
         } catch {
             snapshots = []
+            loadError = error
             loadFailed = true
-            app.showError(app.localization.get("snapshot.title"), detail: error.localizedDescription)
+            app.showError(app.localization.get("snapshot.title"), detail: app.describe(error))
         }
         drafts = [:]
         selectedID = snapshots.first?.id
@@ -71,7 +79,7 @@ final class SnapshotHistoryModel {
                 snapshots[index].note = note
             }
         } catch {
-            app.showError(app.localization.get("snapshot.title"), detail: error.localizedDescription)
+            app.showError(app.localization.get("snapshot.title"), detail: app.describe(error))
         }
     }
 
@@ -91,7 +99,7 @@ final class SnapshotHistoryModel {
             }
             await refresh()
         } catch {
-            app.showError(title, detail: error.localizedDescription)
+            app.showError(title, detail: app.describe(error))
         }
     }
 
@@ -143,7 +151,7 @@ final class SnapshotHistoryModel {
             try await app.snapshots.delete(path, snapshotID: snapshot.id)
             await refresh()
         } catch {
-            app.showError(localization.get("snapshot.title"), detail: error.localizedDescription)
+            app.showError(localization.get("snapshot.title"), detail: app.describe(error))
         }
     }
 
@@ -164,7 +172,7 @@ final class SnapshotHistoryModel {
             try await app.snapshots.deleteAll(path)
             await refresh()
         } catch {
-            app.showError(localization.get("snapshot.title"), detail: error.localizedDescription)
+            app.showError(localization.get("snapshot.title"), detail: app.describe(error))
         }
     }
 }

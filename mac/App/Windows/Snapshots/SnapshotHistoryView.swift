@@ -40,7 +40,7 @@ struct SnapshotHistoryView: View {
                     Task { await history.deleteAll() }
                 }
                 .foregroundStyle(theme.diffRemovedForeground.color)
-                .disabled(history.snapshots.isEmpty)
+                .disabled(!history.canDeleteAll)
 
                 Spacer()
 

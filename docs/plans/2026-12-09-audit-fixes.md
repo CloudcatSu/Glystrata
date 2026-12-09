@@ -1,0 +1,149 @@
+# Codex 稽核修正（2026/12/09）
+
+2026/12/09 用 Codex CLI 唯讀稽核 v1.2.4（master 6513731），找到 16 項。Cloud 決定：第 9 項（Mac 版 ad-hoc 簽章、不公證）維持現狀，其他全部修。
+
+- Mac 這邊：分支 `mac/audit-fixes`（PR #11），已完成並通過 `swift test`（2026/12/10 對齊後 144 項）。
+- Windows 這邊：分支 `win/audit-fixes`（PR #12）。2026/12/10 Cloud 逐行比對兩個 PR，差異一律選定一邊，結果寫進下面 1-1 與 1-3 的「細節」。
+- Windows 這邊：這台 Mac 沒有 .NET，沒辦法建置和測試，交給 Windows 的 session 實作。下面第 1 節是兩邊共用的行為規格，Windows 照著做，兩邊才會一致。
+
+## 1. 兩邊共用的行為
+
+### 1-1 檔案被其他程式修改（稽核第 1、5 項）
+
+「保留本機內容」是唯一能覆寫其他程式版本的答案，而且只對**當時看到的那個版本**有效。
+
+| 使用者的動作 | 結果 |
+|---|---|
+| 重新載入 | 讀進磁碟版本。讀取失敗（檔案不見、編碼不支援）時顯示錯誤，**緩衝區保持原樣**，衝突仍然未決。 |
+| 重新載入，但有未存修改、在「確定要捨棄嗎」按了否 | 衝突未決（不是保留本機內容），也不開比較視窗。 |
+| 比較 | 開比較視窗，衝突未決。 |
+| 保留本機內容 | 記下這個磁碟版本的 fingerprint，之後的存檔可以覆寫**這個**版本。磁碟又被改成別的版本時要再問。 |
+| 關掉對話框（X、Esc） | Mac：Esc 不再對應任何按鈕，必須點選。Windows：X／Esc 一律當成「未決」，不可當成保留本機內容。 |
+
+衝突未決時：
+- 定時檢查不會對同一個版本一直重問。
+- 自動儲存暫停，狀態列顯示 `status.externalPending`。
+- 手動存檔（Ctrl+S／⌘S、關分頁選「儲存」、結束時選「儲存」）會再問一次；回答不是「保留本機內容」就不存。
+- 每次一般存檔在寫入前都重新讀一次磁碟 fingerprint：等於上次讀寫的版本，或等於使用者同意覆寫的版本，才寫；否則不寫，回報「外部衝突」（不算存檔失敗、不跳錯誤），交給上面的流程處理。檔案已不存在時照常寫（等於把它放回去）。
+- 另存新檔不做這個檢查：存檔對話框已經問過要不要取代。
+- 重新載入成功、或存檔成功之後，「同意覆寫的版本」清掉。
+
+細節（2026/12/10 兩邊對齊後的最終答案）：
+
+- **保留本機內容，但文件沒有未存修改**：只記下同意覆寫的版本，不存檔。之後真的存檔（例如按 ⌘S／Ctrl+S，即使沒有修改也會寫）才用本機內容覆寫那個版本。若是手動存檔途中問到並選了保留本機內容，那次存檔照常寫入。
+- **自動儲存前遇到磁碟版本變了**：沒問過的新版本 → 跳出詢問；已經問過、還未決的同一個版本 → 不再問，只暫停自動儲存（狀態列 `status.externalPending`）。寫入前那一刻才發現被改（回報外部衝突）→ 這次不寫，**不自己進重試流程**，交給定時檢查去問（重試 2 輪只屬於手動存檔）。
+- **定時檢查問到、選了保留本機內容**：有未存修改 → 立刻重新排程自動儲存（先前可能因為未決而暫停）。
+- **讀不到磁碟 fingerprint**：
+  - App 層（決定要不要問）：讀不到就放行，不問，交給存檔本身處理。
+  - 存檔核心（寫入前的檢查）：檔案不存在 → 照常寫（放回去）。檔案存在但讀不到 fingerprint（被鎖住、沒有權限）→ **不寫**，當作一般存檔失敗並顯示錯誤，文件保持未存狀態。
+- **手動存檔的重試**：問完、寫入前又被改（外部衝突）→ 回頭再問一次，**最多 2 輪**。2 輪都衝突 → 標成未決（狀態列顯示 `status.externalPending`），回傳存檔失敗，不另外跳錯誤。未決記的是使用者**最後看到**的版本，不是最新版本，所以定時檢查仍會對那個沒看過的新版本跳出詢問。
+
+Mac 的做法：`DocumentSession.acceptedDiskFingerprint`／`mayOverwrite`、`DocumentManager.enqueueSave` 寫入前的檢查、`SaveResult.isExternalConflict`、`AppModel.pendingExternalChanges` 與 `resolveExternalChange(of:askingAgain:)`。
+
+### 1-2 另存新檔（稽核第 2 項）
+
+- 目標路徑已經被**另一份**開著的文件使用 → 拒絕，不寫入，顯示 `error.saveTargetOpenElsewhere`。另存成自己目前的路徑照常允許。
+- 寫入期間先保留目標路徑，兩份文件同時另存到同一個新檔，只有一份會成功。
+- 關閉分頁時，只有當「路徑 → 文件」的對照仍指向這份文件，才移除那筆對照。
+
+### 1-3 快照檔 `.gss`（稽核第 3 項）
+
+讀、寫、刪除、搬移、設隱藏之前，先判斷文件旁那個 `.gss` 是什麼：
+
+| 內容 | 判斷 | 處理 |
+|---|---|---|
+| 有 `kind` 欄位（匯出的設定檔） | 不是快照檔 | 讀／建快照／刪除全部：丟 `notSnapshotSidecar`，檔案完全不動；改名時不跟著搬；不設隱藏。 |
+| `schemaVersion` 大於 1 | 較新版本 | 讀／建快照／刪除：丟 `snapshotSidecarTooNew`，檔案不動。 |
+| 沒有 `snapshots` 陣列，或 JSON 壞掉 | 損壞 | 讀／建快照：丟 `corruptSnapshotSidecar`，檔案不動。**刪除允許**（這是從打不開的歷史脫身的方法）。 |
+| 其餘 | 正常快照檔 | 照舊。 |
+
+細節（2026/12/10 兩邊對齊後的最終答案）：
+
+- **嚴格 JSON**：`.gss` 只接受標準 JSON，不接受註解、結尾逗號（機器寫的檔不會有）。不合格就是損壞。設定檔匯入另當別論，那是人可能手改的檔。Mac 注意：Foundation 的解析器即使關掉 JSON5 也接受結尾逗號，所以另外掃描擋掉（`CoreJSON.hasTrailingComma`）。
+- **寫入前一律檢查**：所有寫入快照檔的路徑（包括核心層直接寫入的公開方法，不只「讀 → 改 → 寫」那條）在寫之前都先判斷既有檔案：不是快照檔、較新版本、損壞 → 丟對應的錯、不寫、檔案不動（2026/12/10 Cloud 決定損壞也不覆寫）。只有「刪除全部」可以清掉損壞的快照檔。
+- **讀不到內容（無法判斷種類）**：刪除全部、寫入一律不動、丟錯（2026/12/10 Cloud 決定照 Mac）。看不出是什麼檔，就不要刪掉或原子替換它。
+- **欄位名不分大小寫**：判斷 `kind`、`schemaVersion` 時不分大小寫（`"Kind"`、`"SchemaVersion"` 也算），與 System.Text.Json 的 `PropertyNameCaseInsensitive` 一致。
+- **改名、設隱藏**：讀不到內容的 `.gss` 也不動（不跟著文件改名搬走、不改隱藏屬性），與不是快照檔的檔案相同。舊命名的快照檔仍是先搬成 `.gss` 再判斷（見第 5 節已知限制）。
+- **快照紀錄視窗**：讀取失敗時清單清空、按鈕停用；但原因是**損壞**時「刪除全部」保持可用，確認後才刪。原因是不是快照檔、較新版本、讀不到內容時「刪除全部」停用。Mac 的判斷在 `SnapshotPresentation.canDeleteAll`。
+- **自動快照遇到不能用的快照檔**（不是快照檔、較新版本、損壞）：把「上次快照的文字」設成目前文字，等文字再改了才再試，不在每次計時都重試。其他錯誤（例如磁碟滿）照舊下次再試。
+
+依據：每個版本寫出的快照檔都有 `snapshots`（清空時是直接刪檔），舊版命名（`.glystrata-snapshots.json`、`.mdeditor-snapshots.json`）的檔案也有，所以這個要求不會擋到舊檔。
+
+### 1-4 有序清單接續（稽核第 14 項）
+
+清單編號最多 9 位數（CommonMark 規定），而且只認 ASCII 的 `0`–`9`（全形或其他文字的數字不算）。10 位數以上不算清單，按 Enter 不接續。下一個編號會變成 10 位數時（`999999999.`、`999999999)`）也不接續，按 Enter 只是一般換行。這也避開了 `int.MaxValue` 加一變負數（Windows）／當掉（Mac）的問題。
+
+### 1-5 新增的介面字串
+
+兩邊的 key 相同：
+
+| key | 繁體中文 | English |
+|---|---|---|
+| `status.externalPending` | 檔案已在外部變更，自動儲存已暫停（按 ⌘S 決定） | Changed by another program; auto-save paused (press ⌘S to decide) |
+| `error.saveTargetOpenElsewhere` | 這個檔案正在另一個分頁中編輯，請先關閉那個分頁再另存到這裡。 | This file is being edited in another tab. Close that tab before saving over it. |
+| `error.snapshotSidecarCorrupt` | 快照檔案格式損壞。 | The snapshot file is damaged. |
+| `error.notSnapshotSidecar` | 文件旁邊同名的 .gss 檔案不是快照檔（可能是匯出的設定檔），Glystrata 沒有變更它。請把那個檔案改名或移走。 | The .gss file beside this document is not a snapshot file (it may be exported settings), so Glystrata left it unchanged. Rename or move that file. |
+| `error.snapshotSidecarTooNew` | 這份文件的快照檔是較新版本的 Glystrata 建立的，這個版本無法安全修改它。請更新 Glystrata。 | This document's snapshot file was made by a newer Glystrata, which this version cannot safely change. Update Glystrata. |
+
+Windows 版的 `status.externalPending` 把「⌘S」換成「Ctrl+S」。
+
+另外 `dialog.externalChangeMessage` 後面加了一段說明（兩邊都要改）：
+
+- 繁中：「…還是保留本機內容？」後面空一行，加「保留本機內容會在下次儲存時覆寫其他程式的版本；選「比較」則先暫停自動儲存，等你決定。」
+- English: after "...keep the local content?", a blank line, then "Keeping the local content overwrites the other program's version at the next save; Compare pauses auto-save until you decide."
+
+## 2. Mac 已完成（`mac/audit-fixes`）
+
+| 稽核項目 | 做法 |
+|---|---|
+| 1 外部修改被覆寫 | 照 1-1。 |
+| 2 另存新檔 | 照 1-2。 |
+| 3 快照檔 | 照 1-3。 |
+| 4 打包腳本可能打包舊版 | `build.sh`、`package.sh` 建置失敗就停；`package.sh` 先刪掉舊的 Release App，並比對新 App 的版號與 `project.yml`。在 worktree 實測過失敗和成功兩種情況。 |
+| 6 區分大小寫的磁碟 | 路徑比對只有在不分大小寫的磁碟上才忽略大小寫。用暫時掛載的區分大小寫 APFS 映像實測過（測試要設 `GLYSTRATA_CASE_SENSITIVE_DIR` 才會跑）。 |
+| 7 閱讀器圖片 | 用 `realpath` 追到真正位置再判斷是否在文件資料夾內，並從那個位置載入。 |
+| 11 關分頁時存檔中又打字 | 存完再確認沒有新修改才關。結束 App 時也一樣：逐份詢問完，再檢查一次有沒有在等其他文件存檔時又被改過的文件（2026/12/10 Codex review 後補）。 |
+| 12 測試缺口 | 衝突、另存新檔、快照檔判斷的決策移到 GlystrataCore，加了 16 項測試。App 層的對話框流程還沒實機點過（下面第 4 節）。 |
+| 13 工具鏈版本 | `Package.swift` 改成 swift-tools-version 6.2；README 寫明要 Xcode 26 以上。 |
+| 14 清單編號 | 照 1-4。 |
+
+順手做的：快照與存檔錯誤改走介面語言（原本寫死中文）。這包含先前延後的「`corruptSnapshotSidecar` 訊息沒走 localization」那一項。
+
+## 3. Windows 待做
+
+檔案與行號取自 Codex 報告（master 6513731）。
+
+1. **外部修改衝突**：照 1-1。`src/Glystrata/MainWindow.xaml.cs:2829`（衝突檢查）、`:2893`（比較與自動儲存）、`:1992`（手動存檔）。重點：對話框按 X／Esc 不能變成保留本機內容；比較之後自動儲存不能接受那個版本；手動存檔要檢查。
+2. **重新載入／比較遇到不支援的編碼會讓程式結束**：`UnsupportedTextEncodingException` 直接繼承 `Exception`，`MainWindow.xaml.cs:2931` 兩個分支只接 `IOException`。改成接住解碼與存取錯誤，緩衝區保持原樣，衝突仍未決。（`src/Glystrata.Core/Documents/FileCodec.cs:5`、`src/Glystrata/App.xaml.cs:177`）
+3. **另存新檔**：照 1-2。`src/Glystrata.Core/Documents/DocumentManager.cs:136`（Save As）、`:88`（關閉）。
+4. **快照檔**：照 1-3。`src/Glystrata.Core/Snapshots/SnapshotInfo.cs:20`、`SnapshotSidecarStore.cs:171`。
+5. **Markdown 圖片路徑**：`src/Glystrata.Core/Markdown/MarkdownPreviewService.cs:69` 只比對字串，`src/Glystrata/Preview/WpfMarkdownRenderer.cs:502` 用原路徑載入。改成追到 reparse point（symlink、junction）的真正位置再判斷，並從那個位置載入。需要在 Windows 上實測 junction。
+6. **Named pipe**：`src/Glystrata/App.xaml.cs:138`。限制只有目前使用者能連（`PipeSecurity`）；讀取加逾時、大小上限、路徑數上限，卡住的連線不能擋住之後的開檔。
+7. **`publish.ps1 -SkipPublish` 可能把舊檔標成新版**：`scripts/publish.ps1:36`、`:84`。從 staging 裡的 `Glystrata.exe` 讀版號，與 `Directory.Build.props` 比對；檢查必要檔案（授權聲明等）都在；不符就失敗。
+8. **清單編號**：照 1-4。`src/Glystrata/Editing/MarkdownTypingAssistant.cs:87`。
+9. **檔案類型篩選字串沒翻譯**：`MainWindow.xaml.cs:1915`（開啟）、`:2023`（另存新檔）、`:2364`（還原快照）寫死英文。放進語系表，三個對話框共用同一份定義。Mac 的對照在 `mac/App/FileTypeChooser.swift:31`。
+10. **精簡版（fdd）附的授權聲明說 runtime 包在 exe 裡**：`THIRD-PARTY-NOTICES.txt:69`、`src/Glystrata/Glystrata.csproj:21`、`Properties/PublishProfiles/win-x64-fdd.pubxml:3`。依版本別給不同說明，並核對完整版聲明裡寫的 runtime 版號。
+11. **測試**：驗證程式（`tests/Glystrata.Verification/Program.cs:94`）補上 1-1 到 1-4 的情境，要同時檢查磁碟內容和緩衝區內容。Mac 的測試可以對照 `mac/Tests/GlystrataCoreTests/DocumentTests.swift`、`SnapshotTests.swift`。
+
+## 4. 還沒做的驗證
+
+- **Mac 實機操作**：外部修改對話框（比較 → 狀態列顯示暫停、自動儲存不覆寫 → ⌘S 再問 → 保留本機內容後存檔）、Esc 不再關掉對話框、另存到已開啟的檔案。2026/12/09 稽核修正當下螢幕鎖著，沒辦法操作介面。
+- **兩邊互通**：
+  - Windows 那半：`tests/Glystrata.Verification/AuditVerification.cs` 的 `MacInterop`（用 `docs/reference/mac-snapshots/` 的 Mac 樣本）。
+  - Mac 那半，2026/12/10 完成：`mac/Tests/GlystrataCoreTests/WindowsInteropTests.swift`。樣本照 `win/audit-fixes` c2b30f0 的寫法逐字構造（System.Text.Json 縮排、CRLF、`kind` 加在最後、小寫 GUID、7 位小數時間、`notice` 在最前、`sourcePath` 是 Windows 路徑）。
+    - Windows 匯出的設定檔放在 `notes.md.gss`：讀、建快照、刪除全部都丟 `notSnapshotSidecar`；改名不搬、不設隱藏；檔案逐位元組相同、修改時間不變。
+    - Windows 寫的快照檔（3 筆）：Mac 讀到全部 3 筆、備註、文字（含 CRLF）、編碼、fingerprint；新增一筆後寫回，仍是有效格式（無 `kind`、`schemaVersion` 1、每筆欄位與數字代碼齊全），再讀回 4 筆，原本 3 筆的 id、文字、備註不變。
+    - 已知差異（不影響功能）：Mac 寫回時把 .NET 的 7 位小數時間截成毫秒。快照時間與 fingerprint 時間兩邊都只用來排序與顯示，不拿來比對。
+
+## 5. 已知限制（兩邊一致，之後另列設計議題）
+
+2026/12/10 Codex review PR #11 時找到，Cloud 決定這次不修。兩邊行為相同。
+
+| # | 限制 | 影響 | 未來可能的修法 |
+|---|---|---|---|
+| 1 | 存檔時「重讀 fingerprint」到「原子替換檔案」之間有毫秒等級的時間窗。 | 別的程式剛好在這個時間窗內寫入，它的版本會被蓋掉，不會跳衝突。 | 先把內容寫進暫存檔，替換前一刻再比一次；或改用系統提供的條件式替換或檔案協調機制（Mac `NSFileCoordinator`）。 |
+| 2 | fingerprint 只看長度與修改時間。 | 同步或還原工具換了內容、長度剛好相同、又保留原本的修改時間時，會被當成同一版而直接覆寫。 | 改用內容雜湊（讀檔與存檔時算），或至少在長度與時間相同時再比對雜湊。 |
+| 3 | 路徑 key 只做字面比對，不解析資料夾 symlink（Windows 為 junction）。 | 透過指向同一資料夾的 symlink，另存到另一個分頁開著的檔案時擋不到，兩份文件會輪流覆寫同一個檔。 | 算 key 時把上層資料夾解析成實際位置（目標檔還不存在時也要），顯示用的路徑另外保留。 |
+| 4 | 另存新檔寫入期間，從 Finder／檔案總管開啟同一個目標檔時，開檔不檢查保留表。 | 可能短暫出現兩份同路徑的文件；另存完成後其中一份會失去路徑對照。 | 開檔與其他改變路徑歸屬的動作也要遵守另存新檔的保留，等寫入與換 key 完成。 |
+| 10(i) | 舊命名的快照檔（`.glystrata-snapshots.json` 等）會先搬成 `.gss`，再判斷種類。 | 若舊命名下其實是別種檔案，會先被改名才報錯。設定檔不會用這些名稱，實際上幾乎不會發生。 | 搬移前先判斷種類，不是快照檔就不搬。 |
+| 13 | （僅 Mac 實作細節）閱讀器判斷圖片是否在文件資料夾內時，兩端路徑各自依所在磁碟決定要不要忽略大小寫。 | 文件在不分大小寫的磁碟、圖片在掛載於其下的分大小寫磁碟時，可能誤判成「不在資料夾內」而不顯示圖片。失敗方向是安全的。 | 比對共同的上層資料夾時用同一套規則，或比對資料夾的實際身分（inode／volume ID）。 |

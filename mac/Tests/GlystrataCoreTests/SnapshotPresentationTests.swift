@@ -3,6 +3,15 @@ import Testing
 @testable import GlystrataCore
 
 @Suite struct SnapshotPresentationTests {
+    @Test func deleteAllIsOfferedForAHistoryOrADamagedOne() {
+        #expect(SnapshotPresentation.canDeleteAll(snapshotCount: 2, loadError: nil))
+        #expect(!SnapshotPresentation.canDeleteAll(snapshotCount: 0, loadError: nil))
+        #expect(SnapshotPresentation.canDeleteAll(snapshotCount: 0, loadError: GlystrataError.corruptSnapshotSidecar))
+        #expect(!SnapshotPresentation.canDeleteAll(snapshotCount: 0, loadError: GlystrataError.notSnapshotSidecar))
+        #expect(!SnapshotPresentation.canDeleteAll(snapshotCount: 0, loadError: GlystrataError.snapshotSidecarTooNew))
+        #expect(!SnapshotPresentation.canDeleteAll(snapshotCount: 0, loadError: CocoaError(.fileReadNoPermission)))
+    }
+
     @Test func timestampUsesTheGivenTimeZone() throws {
         let utc = Date(timeIntervalSince1970: 1_791_000_000) // 2026-10-03 04:00:00 UTC
         let taipei = try #require(TimeZone(identifier: "Asia/Taipei"))

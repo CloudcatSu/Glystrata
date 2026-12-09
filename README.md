@@ -92,7 +92,7 @@ dotnet publish .\src\Glystrata\Glystrata.csproj -p:PublishProfile=win-x64
 
 只做打包 zip 這一步。
 
-Mac 版需要 Apple Silicon 的 Mac、Xcode 與 [XcodeGen](https://github.com/yonaskolb/XcodeGen)（`brew install xcodegen`），程式在 `mac/`：
+Mac 版需要 Apple Silicon 的 Mac、Xcode 26 以上（Swift 6.2；相依套件 swift-markdown 0.9 的最低要求）與 [XcodeGen](https://github.com/yonaskolb/XcodeGen)（`brew install xcodegen`），程式在 `mac/`：
 
 ```bash
 cd mac

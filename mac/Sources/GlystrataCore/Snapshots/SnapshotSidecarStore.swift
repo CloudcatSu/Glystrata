@@ -107,7 +107,8 @@ public actor SnapshotSidecarStore {
     /// services do not carry it to other devices.
     public static func applyVisibility(_ sourcePath: String, hidden: Bool) {
         var url = URL(fileURLWithPath: sidecarPath(for: sourcePath))
-        guard let isHidden = try? url.resourceValues(forKeys: [.isHiddenKey]).isHidden, isHidden != hidden else {
+        guard let isHidden = try? url.resourceValues(forKeys: [.isHiddenKey]).isHidden, isHidden != hidden,
+              !mustBeLeftAlone(url.path) else {
             return
         }
 
@@ -118,9 +119,27 @@ public actor SnapshotSidecarStore {
 
     /// Moves a document's sidecar (current name and, if still unmigrated, any older naming) to follow a rename on disk.
     public static func renameSidecar(from oldSourcePath: String, to newSourcePath: String) {
-        moveIfExists(from: sidecarPath(for: oldSourcePath), to: sidecarPath(for: newSourcePath))
+        let oldSidecar = sidecarPath(for: oldSourcePath)
+        if !mustBeLeftAlone(oldSidecar) {
+            moveIfExists(from: oldSidecar, to: sidecarPath(for: newSourcePath))
+        }
         for (oldPath, newPath) in zip(legacyPaths(for: oldSourcePath), legacyPaths(for: newSourcePath)) {
             moveIfExists(from: oldPath, to: newPath)
+        }
+    }
+
+    /// True when the file at a sidecar's name must not be hidden or moved as if it were the
+    /// history: another kind of file, such as an exported settings file, or one that cannot be
+    /// read to tell what it is.
+    private static func mustBeLeftAlone(_ path: String) -> Bool {
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else {
+            return true
+        }
+        do {
+            _ = try SnapshotSidecar.decode(data)
+            return false
+        } catch {
+            return error as? GlystrataError == .notSnapshotSidecar
         }
     }
 
@@ -133,18 +152,34 @@ public actor SnapshotSidecarStore {
         try? FileManager.default.moveItem(atPath: oldPath, toPath: newPath)
     }
 
+    /// Never replaces anything under the sidecar's name that is not a history this build can read:
+    /// a settings export, a newer format, a damaged sidecar, or a file it cannot read to tell.
+    /// Deleting all snapshots is the one way to clear a damaged sidecar.
     private func writeCore(_ fullPath: String, snapshots: [SnapshotInfo]) throws {
+        let sidecarPath = Self.sidecarPath(for: fullPath)
+        if PathUtilities.fileExists(sidecarPath) {
+            _ = try SnapshotSidecar.decode(Data(contentsOf: URL(fileURLWithPath: sidecarPath)))
+        }
         let sidecar = SnapshotSidecar(
             sourcePath: fullPath,
             snapshots: snapshots.sorted { $0.createdUtc > $1.createdUtc }.map(SnapshotEntry.init))
         let data = try CoreJSON.makeEncoder().encode(sidecar)
-        try AtomicFileWriter.writeText(String(decoding: data, as: UTF8.self), to: Self.sidecarPath(for: fullPath))
+        try AtomicFileWriter.writeText(String(decoding: data, as: UTF8.self), to: sidecarPath)
         Self.applyVisibility(fullPath, hidden: hideSidecarFiles)
     }
 
+    /// A file that turns out to be a settings export or a newer format is left alone. A damaged
+    /// sidecar may still go: deleting it is the way out of a history that will not open.
     private func deleteAllCore(_ sourcePath: String) throws {
-        for path in [Self.sidecarPath(for: sourcePath)] + Self.legacyPaths(for: sourcePath)
-        where PathUtilities.fileExists(path) {
+        let paths = ([Self.sidecarPath(for: sourcePath)] + Self.legacyPaths(for: sourcePath)).filter(PathUtilities.fileExists)
+        for path in paths {
+            do {
+                _ = try SnapshotSidecar.decode(Data(contentsOf: URL(fileURLWithPath: path)))
+            } catch GlystrataError.corruptSnapshotSidecar {
+                continue
+            }
+        }
+        for path in paths {
             try FileManager.default.removeItem(atPath: path)
         }
     }
@@ -164,13 +199,8 @@ public actor SnapshotSidecarStore {
             return SnapshotSidecar(sourcePath: PathUtilities.fullPath(sourcePath))
         }
 
+        let sidecar = try SnapshotSidecar.decode(Data(contentsOf: URL(fileURLWithPath: readPath)))
         Self.applyVisibility(sourcePath, hidden: hideSidecarFiles)
-
-        let data = try Data(contentsOf: URL(fileURLWithPath: readPath))
-        do {
-            return try CoreJSON.makeDecoder().decode(SnapshotSidecar.self, from: data)
-        } catch {
-            throw GlystrataError.corruptSnapshotSidecar
-        }
+        return sidecar
     }
 }

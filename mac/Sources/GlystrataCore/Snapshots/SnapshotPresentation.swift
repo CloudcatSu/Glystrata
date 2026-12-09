@@ -2,6 +2,16 @@ import Foundation
 
 /// How snapshots and diff lines are worded on screen, kept apart from the views so it can be tested.
 public enum SnapshotPresentation {
+    /// Delete All is offered when there is a history to delete, or when the history would not
+    /// open because it is damaged: deleting it is the way out. A file that is something else, from
+    /// a newer version, or unreadable stays out of reach.
+    public static func canDeleteAll(snapshotCount: Int, loadError: (any Error)?) -> Bool {
+        guard let loadError else {
+            return snapshotCount > 0
+        }
+        return loadError as? GlystrataError == .corruptSnapshotSidecar
+    }
+
     /// "yyyy-MM-dd HH:mm:ss" in the viewer's time zone.
     public static func timestamp(_ utc: Date, timeZone: TimeZone = .current) -> String {
         var calendar = Calendar(identifier: .gregorian)

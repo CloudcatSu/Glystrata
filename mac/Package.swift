@@ -1,4 +1,6 @@
-// swift-tools-version: 6.0
+// swift-tools-version: 6.2
+// 6.2 rather than 6.0 because swift-markdown 0.9 needs it; saying so here makes an older
+// toolchain fail on this line with a clear message instead of deep in dependency resolution.
 import PackageDescription
 
 let package = Package(

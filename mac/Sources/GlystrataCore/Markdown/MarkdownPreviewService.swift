@@ -318,15 +318,25 @@ public struct MarkdownPreviewService: Sendable {
         return fileResource(source, path: PathUtilities.fullPath(path), baseDirectory: baseDirectory)
     }
 
+    /// The check is made on where the file really is, with symlinks followed, and the image is then
+    /// loaded from that checked location; a link inside the folder pointing outside it is refused.
     private static func fileResource(_ source: String, path: String, baseDirectory: String) -> PreviewResource {
-        let base = PathUtilities.canonicalKey(baseDirectory)
-        let candidate = PathUtilities.canonicalKey(path)
-        guard candidate == base || candidate.hasPrefix(base.hasSuffix("/") ? base : base + "/") else {
+        guard isInside(path, baseDirectory) else {
+            return PreviewResource(source: source, resolvedPath: nil, isAvailable: false, errorMessage: "圖片路徑必須位於文件目錄內。")
+        }
+        guard let realPath = PathUtilities.resolvedPath(path), PathUtilities.fileExists(realPath) else {
+            return PreviewResource(source: source, resolvedPath: path, isAvailable: false, errorMessage: "找不到圖片檔案。")
+        }
+        guard let realBase = PathUtilities.resolvedPath(baseDirectory), isInside(realPath, realBase) else {
             return PreviewResource(source: source, resolvedPath: nil, isAvailable: false, errorMessage: "圖片路徑必須位於文件目錄內。")
         }
 
-        return PathUtilities.fileExists(path)
-            ? PreviewResource(source: source, resolvedPath: path, isAvailable: true, errorMessage: nil)
-            : PreviewResource(source: source, resolvedPath: path, isAvailable: false, errorMessage: "找不到圖片檔案。")
+        return PreviewResource(source: source, resolvedPath: realPath, isAvailable: true, errorMessage: nil)
+    }
+
+    private static func isInside(_ path: String, _ directory: String) -> Bool {
+        let base = PathUtilities.canonicalKey(directory)
+        let candidate = PathUtilities.canonicalKey(path)
+        return candidate == base || candidate.hasPrefix(base.hasSuffix("/") ? base : base + "/")
     }
 }

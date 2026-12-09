@@ -158,10 +158,39 @@ import Testing
             sourceDirectory: root.path)
 
         #expect(document.resources.map(\.isAvailable) == [true, false, false, false])
-        #expect(document.resources[0].resolvedPath == root.file("here.png"))
+        // The real location, links followed (the temporary folder itself sits behind /var -> /private/var).
+        #expect(document.resources[0].resolvedPath == PathUtilities.resolvedPath(root.file("here.png")))
         #expect(document.resources[1].errorMessage == "找不到圖片檔案。")
         #expect(document.resources[2].errorMessage == "圖片路徑必須位於文件目錄內。")
         #expect(document.resources[3].errorMessage == "預覽只載入本機相對圖片。")
+    }
+
+    @Test func symlinksAreJudgedByWhereTheyLead() throws {
+        let outside = try TemporaryDirectory()
+        let secret = try outside.write("", to: "secret.png")
+        let root = try TemporaryDirectory()
+        let inside = try root.write("", to: "inside.png")
+        let fileManager = FileManager.default
+        try fileManager.createSymbolicLink(atPath: root.file("leak.png"), withDestinationPath: secret)
+        try fileManager.createSymbolicLink(atPath: root.file("folder"), withDestinationPath: outside.path)
+        try fileManager.createSymbolicLink(atPath: root.file("alias.png"), withDestinationPath: inside)
+
+        let document = service.parse("![a](leak.png) ![b](folder/secret.png) ![c](alias.png)", sourceDirectory: root.path)
+        #expect(document.resources.map(\.isAvailable) == [false, false, true])
+        #expect(document.resources[0].errorMessage == "圖片路徑必須位於文件目錄內。")
+        #expect(document.resources[1].errorMessage == "圖片路徑必須位於文件目錄內。")
+        // Loaded from the checked location, not through the link.
+        #expect(document.resources[2].resolvedPath == PathUtilities.resolvedPath(inside))
+    }
+
+    @Test func aDocumentFolderReachedThroughALinkStillShowsItsImages() throws {
+        let real = try TemporaryDirectory()
+        try real.write("", to: "pic.png")
+        let links = try TemporaryDirectory()
+        try FileManager.default.createSymbolicLink(atPath: links.file("docs"), withDestinationPath: real.path)
+
+        let document = service.parse("![a](pic.png)", sourceDirectory: links.file("docs"))
+        #expect(document.resources.map(\.isAvailable) == [true])
     }
 }
 
