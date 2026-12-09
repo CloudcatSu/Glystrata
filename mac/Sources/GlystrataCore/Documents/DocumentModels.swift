@@ -42,14 +42,25 @@ public struct SaveResult: Equatable, Sendable {
     public var success: Bool
     public var errorMessage: String?
     public var fingerprint: FileFingerprint?
+    public var error: GlystrataError?
+    /// Nothing was written because the file on disk had been changed by another program and the
+    /// user has not agreed to replace that version.
+    public var isExternalConflict = false
 
     public static func failed(_ message: String) -> SaveResult {
         SaveResult(success: false, errorMessage: message, fingerprint: nil)
     }
 
+    public static func failed(_ error: GlystrataError) -> SaveResult {
+        SaveResult(success: false, errorMessage: error.errorDescription, fingerprint: nil, error: error)
+    }
+
     public static func succeeded(_ fingerprint: FileFingerprint) -> SaveResult {
         SaveResult(success: true, errorMessage: nil, fingerprint: fingerprint)
     }
+
+    public static let externalConflict = SaveResult(
+        success: false, errorMessage: nil, fingerprint: nil, isExternalConflict: true)
 }
 
 /// One open document's content and save state, shared by every tab showing it.
@@ -69,6 +80,10 @@ public final class DocumentSession: Identifiable {
     public private(set) var isModified = false
     public private(set) var lastSavedFingerprint: FileFingerprint?
     public private(set) var lastError: String?
+
+    /// A version of the file written by another program that the user has chosen to replace with
+    /// this buffer ("keep local"). A save goes ahead over exactly this version and no other.
+    public private(set) var acceptedDiskFingerprint: FileFingerprint?
 
     /// Bumped whenever the content is replaced wholesale (reload from disk, snapshot restore) rather
     /// than edited, so the editor knows to reload its storage and drop its undo history.
@@ -116,6 +131,7 @@ public final class DocumentSession: Identifiable {
         self.encoding = encoding
         self.lineEnding = lineEnding
         lastSavedFingerprint = fingerprint
+        acceptedDiskFingerprint = nil
         lastSavedText = text
         isModified = false
         lastError = nil
@@ -133,9 +149,21 @@ public final class DocumentSession: Identifiable {
     /// comparing against the current text would wrongly clear the modified flag for those edits.
     public func markSaved(_ fingerprint: FileFingerprint, savedText: String) {
         lastSavedFingerprint = fingerprint
+        acceptedDiskFingerprint = nil
         lastSavedText = savedText
         isModified = !text.ordinalEquals(savedText)
         lastError = nil
+    }
+
+    /// Records the user's "keep local" answer for the version of the file now on disk.
+    public func acceptDiskVersion(_ fingerprint: FileFingerprint) {
+        acceptedDiskFingerprint = fingerprint
+    }
+
+    /// Whether a plain save may write over a file whose current fingerprint is `onDisk`: it is the
+    /// version this buffer last read or wrote, or one the user agreed to replace.
+    public func mayOverwrite(_ onDisk: FileFingerprint) -> Bool {
+        onDisk == lastSavedFingerprint || onDisk == acceptedDiskFingerprint
     }
 
     public func setSaveError(_ message: String) {

@@ -36,6 +36,10 @@ final class AppModel {
     var statusOverride: String?
     /// Documents whose file is no longer where it was; the status bar says so.
     var missingFiles = Set<UUID>()
+    /// A version of a document's file, written by another program, that the user was asked about
+    /// and has not settled yet (they chose Compare). Auto-save waits and the status bar says so;
+    /// the next manual save asks again.
+    var pendingExternalChanges: [UUID: FileFingerprint] = [:]
 
     var selectedViewIDs: [UUID: UUID] = [:]
     /// The tabs whose reader window is open, so their eye button can show it.
@@ -78,7 +82,6 @@ final class AppModel {
     @ObservationIgnored var autoSaveFailures = Set<UUID>()
     @ObservationIgnored var lastChanged: [UUID: Date] = [:]
     @ObservationIgnored var savesInFlight: [UUID: Int] = [:]
-    @ObservationIgnored var knownExternalFingerprints: [UUID: FileFingerprint] = [:]
     @ObservationIgnored var isCheckingExternalChanges = false
     @ObservationIgnored var housekeepingTimers: [Timer] = []
 
@@ -286,7 +289,7 @@ final class AppModel {
                 // file picked from the recent list after it was deleted from disk.
                 recentFiles.remove(path)
                 scheduleSessionSave()
-                showError(localization.get("error.open"), detail: error.localizedDescription)
+                showError(localization.get("error.open"), detail: describe(error))
             }
         }
     }
@@ -297,11 +300,26 @@ final class AppModel {
             return await saveAs(view)
         }
 
-        let result = await performSave(view.document)
-        if !result.success {
-            showError(localization.get("error.save"), detail: result.errorMessage ?? "")
+        // Asked again on every round: the file can change once more while the question is up.
+        for _ in 0..<2 {
+            if let choice = resolveExternalChange(of: view.document, askingAgain: true), choice != .keepLocal {
+                return false
+            }
+            let result = await performSave(view.document)
+            if result.isExternalConflict {
+                continue
+            }
+            if !result.success {
+                showError(localization.get("error.save"), detail: message(for: result))
+            }
+            return result.success
         }
-        return result.success
+        // Still changing underneath: left undecided, which the status bar shows and auto-save
+        // respects. Marked with the version the user last saw, not the newest one, so the timer
+        // still asks about the version nobody has been shown.
+        pendingExternalChanges[view.document.sessionID] = view.document.acceptedDiskFingerprint
+            ?? FileFingerprint(length: -1, lastWriteTimeUtc: .distantPast)
+        return false
     }
 
     @discardableResult
@@ -328,7 +346,7 @@ final class AppModel {
             attach(view.document)
             scheduleSessionSave()
         } else {
-            showError(localization.get("error.save"), detail: result.errorMessage ?? "")
+            showError(localization.get("error.save"), detail: message(for: result))
         }
         return result.success
     }
@@ -339,7 +357,8 @@ final class AppModel {
         if view.document.isModified && isLastView {
             switch confirmUnsavedChanges() {
             case .save:
-                guard await save(view) else {
+                // Typing can go on while the save is written; those edits are not on disk yet.
+                guard await save(view), !view.document.isModified else {
                     return
                 }
             case .discard:
@@ -483,6 +502,21 @@ final class AppModel {
         // AppKit gives Esc only to a button titled "Cancel" in English.
         alert.addButton(withTitle: localization.get("dialog.cancel")).keyEquivalent = "\u{1b}"
         return alert.runModal() == .alertFirstButtonReturn ? field.stringValue : nil
+    }
+
+    /// The interface-language wording of an error, where the table has one.
+    func describe(_ error: Error) -> String {
+        if let key = (error as? GlystrataError)?.localizationKey {
+            return localization.get(key)
+        }
+        return error.localizedDescription
+    }
+
+    func message(for result: SaveResult) -> String {
+        if let error = result.error {
+            return describe(error)
+        }
+        return result.errorMessage ?? ""
     }
 
     func showError(_ title: String, detail: String) {

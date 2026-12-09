@@ -7,11 +7,35 @@ enum PathUtilities {
         URL(fileURLWithPath: path).standardizedFileURL.path
     }
 
-    /// Key for "is this the same file?". Case-folded because the default macOS volume format is
-    /// case-insensitive, and precomposed because macOS APIs hand back the same file name in either
-    /// composed or decomposed form depending on where the path came from.
+    /// Key for "is this the same file?". Precomposed because macOS APIs hand back the same file
+    /// name in either composed or decomposed form depending on where the path came from. Case-folded
+    /// only on a case-insensitive volume (the macOS default): on a case-sensitive one "a.md" and
+    /// "A.md" are two different files.
     static func canonicalKey(_ path: String) -> String {
-        fullPath(path).precomposedStringWithCanonicalMapping.uppercased()
+        let full = fullPath(path)
+        let composed = full.precomposedStringWithCanonicalMapping
+        return isCaseSensitiveVolume(full) ? composed : composed.uppercased()
+    }
+
+    /// Whether the volume holding `path` tells "a" from "A". The path need not exist yet (a Save As
+    /// target): the nearest folder above it that does exist decides.
+    static func isCaseSensitiveVolume(_ path: String) -> Bool {
+        var url = URL(fileURLWithPath: path)
+        while !FileManager.default.fileExists(atPath: url.path), url.path != "/" {
+            url.deleteLastPathComponent()
+        }
+        return (try? url.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]))?
+            .volumeSupportsCaseSensitiveNames ?? false
+    }
+
+    /// The real location of an existing file or folder, with every symlink on the way followed.
+    /// Nil when nothing is there.
+    static func resolvedPath(_ path: String) -> String? {
+        guard let resolved = realpath(fullPath(path), nil) else {
+            return nil
+        }
+        defer { free(resolved) }
+        return String(cString: resolved)
     }
 
     static func fileName(_ path: String) -> String {

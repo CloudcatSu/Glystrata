@@ -220,7 +220,7 @@ extension AppModel {
         autoSaveTasks.removeValue(forKey: id)?.cancel()
         autoSaveFailures.remove(id)
         lastChanged[id] = nil
-        knownExternalFingerprints[id] = nil
+        pendingExternalChanges[id] = nil
         savesInFlight[id] = nil
     }
 
@@ -254,7 +254,7 @@ extension AppModel {
             savesInFlight[id] = count > 1 ? count - 1 : nil
         }
         if result.success {
-            knownExternalFingerprints[id] = nil
+            pendingExternalChanges[id] = nil
             autoSaveFailures.remove(id)
             missingFiles.remove(id)
         }
@@ -296,12 +296,17 @@ extension AppModel {
                 return
             }
             // The timer that looks for outside changes may not have come round yet, and writing
-            // now would replace the other program's version without anyone having seen it.
+            // now would replace the other program's version without anyone having seen it. A
+            // version still waiting on the user's decision holds auto-save back without asking again.
             if let choice = self.resolveExternalChange(of: document), choice != .keepLocal {
                 return
             }
 
             let result = await self.performSave(document)
+            if result.isExternalConflict {
+                // Changed on disk between the check and the write; the timer asks about it next.
+                return
+            }
             if result.success {
                 if self.activeView?.document === document {
                     self.statusOverride = self.localization.get("status.autoSaved")
@@ -309,7 +314,7 @@ extension AppModel {
                 self.scheduleSessionSave()
             } else if self.autoSaveFailures.insert(id).inserted {
                 // Said once, not after every keystroke; the tab keeps its unsaved mark meanwhile.
-                self.showError(self.localization.get("error.save"), detail: result.errorMessage ?? "")
+                self.showError(self.localization.get("error.save"), detail: self.message(for: result))
             }
         }
     }
@@ -346,8 +351,16 @@ extension AppModel {
                   document.lastSnapshotText.map({ !$0.utf16.elementsEqual(document.text.utf16) }) ?? true else {
                 continue
             }
-            // A snapshot that cannot be written must not interrupt the editing.
-            _ = try? await snapshots.create(for: document, maxSnapshots: settings.maxSnapshotsPerFile)
+            // A snapshot that cannot be written must not interrupt the editing. A file under the
+            // sidecar's name that is not a history this build can change is tried again only once
+            // the text has changed, not every round of the timer.
+            do {
+                _ = try await snapshots.create(for: document, maxSnapshots: settings.maxSnapshotsPerFile)
+            } catch GlystrataError.notSnapshotSidecar, GlystrataError.snapshotSidecarTooNew, GlystrataError.corruptSnapshotSidecar {
+                document.lastSnapshotText = document.text
+            } catch {
+                // Anything else, such as a full disk, is tried again on the next round.
+            }
         }
     }
 
@@ -378,45 +391,68 @@ extension AppModel {
     }
 
     /// Asks what to do about `document`'s file having changed on disk, and does it. Nil when the
-    /// file is as the app left it, or the user has already answered for this version of it.
+    /// file is as the app last read or wrote it, or the user chose to keep their version over it.
+    ///
+    /// Only "keep local" lets a save replace the other program's version. Compare leaves the
+    /// question open: the timer does not ask again about the same version, auto-save waits, and
+    /// a manual save (`askingAgain`) asks once more.
     @discardableResult
-    private func resolveExternalChange(of document: DocumentSession) -> ExternalChangeChoice? {
+    func resolveExternalChange(of document: DocumentSession, askingAgain: Bool = false) -> ExternalChangeChoice? {
         let id = document.sessionID
         guard let path = document.filePath,
               savesInFlight[id] == nil,
               let current = try? FileFingerprint.read(path: path),
-              current != document.lastSavedFingerprint,
-              current != knownExternalFingerprints[id] else {
+              !document.mayOverwrite(current) else {
+            if pendingExternalChanges[id] != nil {
+                pendingExternalChanges[id] = nil
+            }
             return nil
         }
 
-        knownExternalFingerprints[id] = current
+        if pendingExternalChanges[id] == current, !askingAgain {
+            return .undecided
+        }
+
+        // Settled as undecided until an answer says otherwise, so nothing writes while the question is up.
+        pendingExternalChanges[id] = current
         if let view = documents.views.first(where: { $0.document === document && isVisible($0) }) {
             select(view)
         }
-        var choice = askAboutExternalChange(of: path)
-        // Reloading throws the local edits away; that needs its own yes.
+        let choice = askAboutExternalChange(of: path)
+        // Reloading throws the local edits away; that needs its own yes. Saying no leaves the
+        // question open rather than quietly choosing to overwrite.
         if choice == .reload, document.isModified, !confirm(
             title: localization.get("dialog.externalChangeTitle"),
             message: localization.get("dialog.reloadDiscardMessage"),
             confirmTitle: localization.get("dialog.reload")) {
-            choice = .keepLocal
+            return .undecided
         }
         switch choice {
         case .reload:
-            reload(document)
+            if reload(document) {
+                pendingExternalChanges[id] = nil
+            }
         case .compare:
             compareWithDisk(document)
         case .keepLocal:
+            document.acceptDiskVersion(current)
+            pendingExternalChanges[id] = nil
+            // Auto-save may have been held back by this question; edits waiting on it go out now.
+            if document.isModified {
+                scheduleAutoSave(document)
+            }
+        case .undecided:
             break
         }
         return choice
     }
 
-    private enum ExternalChangeChoice {
+    enum ExternalChangeChoice {
         case reload
         case compare
         case keepLocal
+        /// Asked before and not settled; nothing may write over the other version yet.
+        case undecided
     }
 
     private func askAboutExternalChange(of path: String) -> ExternalChangeChoice {
@@ -425,8 +461,9 @@ extension AppModel {
         alert.informativeText = "\((path as NSString).lastPathComponent)\n\n\(localization.get("dialog.externalChangeMessage"))"
         alert.addButton(withTitle: localization.get("dialog.reload"))
         alert.addButton(withTitle: localization.get("dialog.compare"))
-        // Escape and Return-less dismissal both land here, so doing nothing is the safe default.
-        alert.addButton(withTitle: localization.get("dialog.keepLocal")).keyEquivalent = "\u{1b}"
+        // No Escape key here: "keep local" allows overwriting the other version, which must be a
+        // deliberate click rather than a reflex dismissal.
+        alert.addButton(withTitle: localization.get("dialog.keepLocal"))
         switch alert.runModal() {
         case .alertFirstButtonReturn:
             return .reload
@@ -437,9 +474,12 @@ extension AppModel {
         }
     }
 
-    func reload(_ document: DocumentSession) {
+    /// False when the file could not be read (gone, or in an encoding the app does not support);
+    /// the buffer is then left exactly as it was.
+    @discardableResult
+    func reload(_ document: DocumentSession) -> Bool {
         guard let path = document.filePath else {
-            return
+            return false
         }
 
         do {
@@ -448,8 +488,10 @@ extension AppModel {
             lastChanged[document.sessionID] = nil
             autoSaveTasks.removeValue(forKey: document.sessionID)?.cancel()
             textStores.sync(document)
+            return true
         } catch {
-            showError(localization.get("error.open"), detail: error.localizedDescription)
+            showError(localization.get("error.open"), detail: describe(error))
+            return false
         }
     }
 
@@ -461,8 +503,12 @@ extension AppModel {
 
     /// Asks about each unsaved document in turn. False means the user backed out of quitting.
     func resolveUnsavedDocuments() async -> Bool {
-        for document in documents.documents where document.isModified {
+        // Round again until nothing is left: typing can go on while a save is written, including
+        // in a document already asked about.
+        var settled = Set<UUID>()
+        while let document = documents.documents.first(where: { $0.isModified && !settled.contains($0.sessionID) }) {
             guard let view = documents.views.first(where: { $0.document === document }) else {
+                settled.insert(document.sessionID)
                 continue
             }
             // Bring the document in question to the front, so the question has a subject.
@@ -477,7 +523,7 @@ extension AppModel {
                     return false
                 }
             case .discard:
-                break
+                settled.insert(document.sessionID)
             case .cancel:
                 return false
             }

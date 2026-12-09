@@ -30,8 +30,10 @@ public struct SymbolReplacement: Equatable, Sendable {
 /// lists and checkboxes continue on Return, and a few typed sequences become arrows, an ellipsis
 /// or an em dash.
 public enum MarkdownTypingAssistant {
+    // CommonMark caps an ordered marker at nine digits; a longer run is plain text, and the cap
+    // also keeps the next number well inside Int.
     private static let listMarker = try! NSRegularExpression(
-        pattern: #"^([ \t]*)([-*+]|\d+[.)])(\s\[[ xX]\])?(\s.*)?$"#)
+        pattern: #"^([ \t]*)([-*+]|[0-9]{1,9}[.)])(\s\[[ xX]\])?(\s.*)?$"#)
 
     private static let symbols: [(trigger: String, replacement: String)] = [
         ("<->", "↔"),
@@ -77,7 +79,12 @@ public enum MarkdownTypingAssistant {
         }
 
         let marker = group(2) ?? ""
-        let nextMarker = Int(marker.dropLast()).map { "\($0 + 1)\(marker.suffix(1))" } ?? marker
+        let number = Int(marker.dropLast())
+        // The next number would be ten digits, which CommonMark no longer reads as a list item.
+        if let number, number >= 999_999_999 {
+            return nil
+        }
+        let nextMarker = number.map { "\($0 + 1)\(marker.suffix(1))" } ?? marker
         let continuation = "\(group(1) ?? "")\(nextMarker)\(group(3) == nil ? "" : " [ ]") "
 
         // Whatever indentation the new line already carries is replaced, not added to; otherwise

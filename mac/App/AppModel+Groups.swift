@@ -192,7 +192,7 @@ extension AppModel {
             let snapshot = try await snapshots.create(for: view.document, maxSnapshots: settings.maxSnapshotsPerFile)
             statusOverride = localization.get(snapshot == nil ? "snapshot.unchanged" : "snapshot.created")
         } catch {
-            showError(localization.get("snapshot.title"), detail: error.localizedDescription)
+            showError(localization.get("snapshot.title"), detail: describe(error))
         }
     }
 
@@ -230,7 +230,7 @@ extension AppModel {
         do {
             try FileManager.default.moveItem(atPath: oldPath, toPath: newPath)
         } catch {
-            showError(title, detail: error.localizedDescription)
+            showError(title, detail: describe(error))
             return
         }
 
