@@ -96,7 +96,7 @@ $requiredFiles = @(
     "TWEMOJI-LICENSE-GRAPHICS.txt"
 )
 foreach ($name in $requiredFiles) {
-    if (-not (Test-Path (Join-Path $publishDir $name))) {
+    if (-not (Test-Path (Join-Path $publishDir $name) -PathType Leaf)) {
         throw "Required file missing from ${publishDir}: $name. Not packaging."
     }
 }

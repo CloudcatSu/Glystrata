@@ -111,6 +111,30 @@ internal static class AuditVerification
         // Closing the loser must not drop the winner's path entry.
         manager.CloseView(loser.ViewId);
         VerificationAssert.True(ReferenceEquals(winner.Document, manager.FindDocument(target)), "關閉另一份文件不可移除新檔的路徑對照。");
+
+        // The last tab closed while its Save As is still writing: the closed document must not be put
+        // back in the table under either path, so both can be opened again as fresh documents.
+        var closingSource = Path.Combine(directory, "closing.md");
+        var closingTarget = Path.Combine(directory, "closing-saved.md");
+        File.WriteAllText(closingSource, "on disk");
+        var closingView = manager.OpenView(closingSource, paneId);
+        closingView.Document.TextDocument.Text = new string('x', 64 * 1024 * 1024);
+        var closingDocument = closingView.Document;
+        var saving = manager.SaveAsAsync(closingDocument, closingTarget);
+        if (saving.IsCompleted)
+        {
+            Console.WriteLine("[Audit] 略過「另存途中關閉分頁」：寫入同步完成，無法在途中關閉。");
+        }
+        else
+        {
+            manager.CloseView(closingView.ViewId);
+            VerificationAssert.True(Wait(saving).Success, "途中關閉分頁，已開始的另存新檔仍應寫完。");
+            VerificationAssert.True(manager.FindDocument(closingTarget) is null, "已關閉的文件不可被登記回新路徑。");
+            VerificationAssert.True(manager.FindDocument(closingSource) is null, "已關閉的文件不可留在舊路徑。");
+            var reopened = manager.OpenView(closingTarget, paneId);
+            VerificationAssert.True(!ReferenceEquals(reopened.Document, closingDocument), "重新開啟新檔應是新的文件，不是已關閉的那份。");
+            manager.CloseView(reopened.ViewId);
+        }
     }
 
     /// <summary>1-3: a .gss beside the document is read, written, hidden, moved or deleted only when it
@@ -177,6 +201,34 @@ internal static class AuditVerification
         }
         VerificationAssert.True(lockedBytes.SequenceEqual(File.ReadAllBytes(lockedSidecar)), "讀不到內容的 .gss，寫入被拒後位元組必須不變。");
         VerificationAssert.Equal(lockedTime, File.GetLastWriteTimeUtc(lockedSidecar), "讀不到內容的 .gss，寫入被拒後修改時間必須不變。");
+
+        // A settings file is told apart by "kind" wherever it sits, even after a newer schemaVersion.
+        ExpectLeftAlone(snapshots, directory, "kindlast.md", "{\"schemaVersion\":2,\"snapshots\":[],\"kind\":\"glystrata-settings\"}",
+            SnapshotSidecarProblem.NotSnapshotSidecar, deletable: false);
+        // Entries without an id or time are damaged; null text and note read as empty instead of crashing.
+        ExpectLeftAlone(snapshots, directory, "noid.md", "{\"schemaVersion\":1,\"snapshots\":[{\"text\":\"a\"}]}",
+            SnapshotSidecarProblem.Corrupt, deletable: true);
+        var nullSource = Path.Combine(directory, "nulltext.md");
+        File.WriteAllText(nullSource, "text");
+        File.WriteAllText(SnapshotSidecarStore.GetSidecarPath(nullSource),
+            "{\"schemaVersion\":1,\"snapshots\":[{\"id\":\"8f0c3f0e-1b3e-4c55-9d4f-0a5a2b6c7d8e\",\"createdUtc\":\"2026-01-01T00:00:00Z\",\"text\":null,\"note\":null}]}");
+        var nullEntry = Wait(snapshots.ListAsync(nullSource)).Single();
+        VerificationAssert.True(nullEntry.Text == string.Empty && nullEntry.Note == string.Empty, "text／note 為 null 時應讀成空字串。");
+
+        // A .gss that cannot be read is neither hidden nor moved: it may be a settings export.
+        var unreadableSource = Path.Combine(directory, "unreadable.md");
+        File.WriteAllText(unreadableSource, "text");
+        var unreadableSidecar = SnapshotSidecarStore.GetSidecarPath(unreadableSource);
+        File.WriteAllText(unreadableSidecar, settingsJson);
+        var unreadableRenamed = Path.Combine(directory, "unreadable-renamed.md");
+        using (new FileStream(unreadableSidecar, FileMode.Open, FileAccess.Read, FileShare.Delete))
+        {
+            SnapshotSidecarStore.ApplyVisibility(unreadableSource, hidden: true);
+            SnapshotSidecarStore.RenameSidecar(unreadableSource, unreadableRenamed);
+        }
+        VerificationAssert.True(File.Exists(unreadableSidecar) && !File.Exists(SnapshotSidecarStore.GetSidecarPath(unreadableRenamed)), "讀不到內容的 .gss，文件改名時不可搬走。");
+        VerificationAssert.True(!File.GetAttributes(unreadableSidecar).HasFlag(FileAttributes.Hidden), "讀不到內容的 .gss 不可被設成隱藏。");
+        VerificationAssert.Equal(settingsJson, File.ReadAllText(unreadableSidecar), "讀不到內容的 .gss 必須完全不動。");
 
         MacInterop(snapshots, directory);
     }

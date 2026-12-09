@@ -11,7 +11,7 @@ namespace Glystrata.Editing;
 public static class MarkdownTypingAssistant
 {
     // CommonMark caps an ordered-list number at 9 digits; a longer number is not a list, so Enter after
-    // it does not continue one (and the next number always fits in an int).
+    // it does not continue one. Nor does 999999999: its next number would no longer be a list item.
     private static readonly Regex ListMarkerPattern = new(
         @"^(?<indent>[ \t]*)(?<marker>[-*+]|[0-9]{1,9}[.)])(?<checkbox>\s\[[ xX]\])?(?<rest>\s.*)?$",
         RegexOptions.Compiled);
@@ -62,6 +62,8 @@ public static class MarkdownTypingAssistant
         };
     }
 
+    private const int MaxListNumber = 999_999_999;
+
     private static void ContinueList(TextEditor editor)
     {
         var document = editor.Document;
@@ -89,9 +91,16 @@ public static class MarkdownTypingAssistant
         var indent = match.Groups["indent"].Value;
         var marker = match.Groups["marker"].Value;
         // "1." and "1)" both number a list; the next item keeps whichever was used.
-        var nextMarker = int.TryParse(marker[..^1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var number)
-            ? $"{number + 1}{marker[^1]}"
-            : marker;
+        var nextMarker = marker;
+        if (int.TryParse(marker[..^1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var number))
+        {
+            if (number >= MaxListNumber)
+            {
+                return;
+            }
+
+            nextMarker = $"{number + 1}{marker[^1]}";
+        }
         var checkbox = match.Groups["checkbox"].Success ? " [ ]" : string.Empty;
 
         // AvalonEdit's default indentation strategy has already copied the previous line's indent onto

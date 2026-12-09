@@ -177,7 +177,7 @@ public sealed class DocumentManager : IDisposable
 
         try
         {
-            return await SaveAsCoreAsync(document, path, cancellationToken);
+            return await SaveAsCoreAsync(document, path, targetKey, cancellationToken);
         }
         finally
         {
@@ -188,7 +188,7 @@ public sealed class DocumentManager : IDisposable
         }
     }
 
-    private async Task<SaveResult> SaveAsCoreAsync(DocumentSession document, string path, CancellationToken cancellationToken)
+    private async Task<SaveResult> SaveAsCoreAsync(DocumentSession document, string path, string targetKey, CancellationToken cancellationToken)
     {
         var oldPath = document.FilePath;
         var oldKey = document.DocumentKey;
@@ -200,9 +200,14 @@ public sealed class DocumentManager : IDisposable
             {
                 _documents.Remove(oldKey);
             }
-            _documents[document.DocumentKey] = document;
+            // Its last tab may have been closed while the file was written: a closed document must not
+            // come back into the table and block the path for the next one opened there.
+            if (_views.Values.Any(view => ReferenceEquals(view.Document, document)))
+            {
+                _documents[targetKey] = document;
+            }
         }
-        else
+        else if (string.Equals(document.FilePath, path, StringComparison.Ordinal))
         {
             if (oldPath is not null)
             {
@@ -212,6 +217,14 @@ public sealed class DocumentManager : IDisposable
             {
                 document.ClearFilePath();
             }
+        }
+
+        // Closing the last tab mid-write looked the document up under the path being written, so its
+        // old entry is still here; drop it now that nothing can use it.
+        if (!_views.Values.Any(view => ReferenceEquals(view.Document, document)) &&
+            _documents.TryGetValue(oldKey, out var closedOwner) && ReferenceEquals(closedOwner, document))
+        {
+            _documents.Remove(oldKey);
         }
 
         return result;

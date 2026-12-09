@@ -60,14 +60,24 @@ public partial class App : Application
 
         try
         {
-            using var client = Services.InstancePipe.CreateClient(InstancePipeName);
-            // The pipe only opens once the other instance has built its window, and a cold start can
-            // take several seconds, so a short wait would mistake a slow start for a dead one.
-            client.Connect(InstanceConnectTimeoutMilliseconds);
-            using var writer = new StreamWriter(client) { AutoFlush = true };
-            foreach (var arg in args)
+            // One connection even with no files: it is what brings the other window forward.
+            var batches = Services.InstancePipe.Batch(args).ToList();
+            if (batches.Count == 0)
             {
-                writer.WriteLine(arg);
+                batches.Add([]);
+            }
+
+            foreach (var batch in batches)
+            {
+                using var client = Services.InstancePipe.CreateClient(InstancePipeName);
+                // The pipe only opens once the other instance has built its window, and a cold start can
+                // take several seconds, so a short wait would mistake a slow start for a dead one.
+                client.Connect(InstanceConnectTimeoutMilliseconds);
+                using var writer = new StreamWriter(client) { AutoFlush = true };
+                foreach (var path in batch)
+                {
+                    writer.WriteLine(path);
+                }
             }
 
             return true;
@@ -142,14 +152,20 @@ public partial class App : Application
             // Always surface the window, even when the second instance had no files to hand
             // over: it has already decided to exit, so if nothing comes forward the user sees
             // their double-click do nothing at all.
-            paths => Dispatcher.InvokeAsync(() =>
+            // Queued, not awaited: opening can stop at a modal error, and the pipe has to be free for
+            // the next launch meanwhile. The dispatcher still opens them in the order they arrived.
+            paths =>
             {
-                window.BringToFront();
-                if (paths.Count > 0)
+                Dispatcher.InvokeAsync(() =>
                 {
-                    window.OpenExternalPaths(paths);
-                }
-            }).Task,
+                    window.BringToFront();
+                    if (paths.Count > 0)
+                    {
+                        window.OpenExternalPaths(paths);
+                    }
+                });
+                return Task.CompletedTask;
+            },
             CancellationToken.None));
     }
 

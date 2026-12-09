@@ -60,6 +60,41 @@ public static class InstancePipe
         }
     }
 
+    /// <summary>
+    /// Splits what a second launch forwards into payloads the server accepts (at most
+    /// <see cref="MaxPaths"/> lines and <see cref="MaxBytes"/> bytes each), so a large selection is sent
+    /// over several connections instead of being refused as a whole. A single path too long for one
+    /// payload is left out; the server would refuse it anyway.
+    /// </summary>
+    public static IEnumerable<IReadOnlyList<string>> Batch(IEnumerable<string> paths)
+    {
+        var batch = new List<string>();
+        var bytes = 0;
+        foreach (var path in paths)
+        {
+            var size = StrictUtf8.GetByteCount(path) + Environment.NewLine.Length;
+            if (size > MaxBytes)
+            {
+                continue;
+            }
+
+            if (batch.Count == MaxPaths || bytes + size > MaxBytes)
+            {
+                yield return batch;
+                batch = new List<string>();
+                bytes = 0;
+            }
+
+            batch.Add(path);
+            bytes += size;
+        }
+
+        if (batch.Count > 0)
+        {
+            yield return batch;
+        }
+    }
+
     /// <returns>The paths, or null when the payload timed out, exceeded a limit or was malformed.</returns>
     public static async Task<IReadOnlyList<string>?> ReadPathsAsync(Stream stream, TimeSpan timeout, CancellationToken cancellation)
     {

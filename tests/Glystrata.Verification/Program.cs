@@ -383,7 +383,8 @@ internal static class MarkdownTypingAssistantVerification
         VerificationAssert.Equal("  - a\n  - b", PressEnter("  - a|b"), "在項目中間按 Enter，後半段應成為同層新項目的內容。");
         VerificationAssert.Equal("  plain\n  ", PressEnter("  plain"), "非清單的縮排行只沿用縮排，不應加上項目符號。");
         VerificationAssert.Equal("1) a\n2) ", PressEnter("1) a"), "以右括號編號的清單應延續同樣的寫法。");
-        VerificationAssert.Equal("999999999. a\n1000000000. ", PressEnter("999999999. a"), "9 位數的編號仍是清單，應接續編號。");
+        VerificationAssert.Equal("999999998. a\n999999999. ", PressEnter("999999998. a"), "下一個編號仍是 9 位數，應接續編號。");
+        VerificationAssert.Equal("999999999. a\n", PressEnter("999999999. a"), "下一個編號會超過 9 位數，按 Enter 當一般換行、不接續。");
         VerificationAssert.Equal("1234567890. a\n", PressEnter("1234567890. a"), "10 位數以上不算清單，按 Enter 不接續。");
         VerificationAssert.Equal("2147483647. a\n", PressEnter("2147483647. a"), "int 上限的編號不算清單，不可溢位成負數。");
 

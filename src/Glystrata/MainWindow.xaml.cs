@@ -2070,8 +2070,9 @@ public partial class MainWindow : Window
             var result = await _documents.SaveAsync(document);
             if (result.IsExternalConflict)
             {
-                // The file changed again right before the write. Nothing was written.
-                if (!CheckExternalChange(document, askingAgain: !automatic))
+                // The file changed again right before the write. Nothing was written. An automatic save
+                // leaves the question to the next external-change check; a manual one asks now.
+                if (automatic || !CheckExternalChange(document, askingAgain: true))
                 {
                     return;
                 }
@@ -2134,7 +2135,8 @@ public partial class MainWindow : Window
         // Another tab still showing this document keeps the unsaved text alive; only closing the
         // last one can lose it.
         var isLastView = !_documents.Views.Any(other => other.ViewId != view.ViewId && ReferenceEquals(other.Document, view.Document));
-        if (isLastView && view.Document.IsModified)
+        // Asked again until the document is saved with nothing newer in it, or the user lets it go.
+        while (isLastView && view.Document.IsModified)
         {
             var choice = MessageDialogs.Show(
                 OwnerFor(view),
@@ -2149,12 +2151,13 @@ public partial class MainWindow : Window
                 // Cancel button, Esc, or dismissing the dialog (-1) must never be treated as a confirmation.
                 return;
             }
-            if (choice == 0)
+            if (choice == 1)
             {
-                if (!SaveDocumentSynchronously(view.Document))
-                {
-                    return;
-                }
+                break;
+            }
+            if (!SaveDocumentSynchronously(view.Document))
+            {
+                return;
             }
         }
 
@@ -3503,7 +3506,10 @@ public partial class MainWindow : Window
         {
             return;
         }
-        foreach (var document in _documents.Documents.Where(document => document.IsModified).ToArray())
+        // Scanned again after every answer, until no document is modified without the user letting it go:
+        // one saved earlier may have changed again while another was being saved.
+        var discarded = new HashSet<DocumentSession>();
+        while (_documents.Documents.FirstOrDefault(candidate => candidate.IsModified && !discarded.Contains(candidate)) is { } document)
         {
             var choice = MessageDialogs.Show(
                 this,
@@ -3519,13 +3525,15 @@ public partial class MainWindow : Window
                 e.Cancel = true;
                 return;
             }
-            if (choice == 0)
+            if (choice == 1)
             {
-                if (!SaveDocumentSynchronously(document) || document.IsModified)
-                {
-                    e.Cancel = true;
-                    return;
-                }
+                discarded.Add(document);
+                continue;
+            }
+            if (!SaveDocumentSynchronously(document))
+            {
+                e.Cancel = true;
+                return;
             }
         }
 

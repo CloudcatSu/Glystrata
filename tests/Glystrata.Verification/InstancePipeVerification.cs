@@ -11,6 +11,16 @@ internal static class InstancePipeVerification
 {
     public static async Task RunAsync()
     {
+        // A large selection is split into payloads the server accepts, without losing or reordering paths.
+        var many = Enumerable.Range(0, 250).Select(i => $@"C:\docs\{i}.md").ToList();
+        var batches = InstancePipe.Batch(many).ToList();
+        VerificationAssert.True(batches.All(batch => batch.Count <= InstancePipe.MaxPaths), "每批路徑數不可超過上限。");
+        VerificationAssert.True(many.SequenceEqual(batches.SelectMany(batch => batch)), "分批後的路徑應完整且順序不變。");
+        var longPaths = Enumerable.Range(0, 10).Select(i => @"C:\" + new string('長', 4000) + i).ToList();
+        var longBatches = InstancePipe.Batch(longPaths).ToList();
+        VerificationAssert.True(longBatches.All(batch => batch.Sum(path => System.Text.Encoding.UTF8.GetByteCount(path) + 2) <= InstancePipe.MaxBytes), "每批位元組數不可超過上限。");
+        VerificationAssert.True(longPaths.SequenceEqual(longBatches.SelectMany(batch => batch)), "長路徑分批後應完整。");
+
         var name = $"Glystrata-Verification-Pipe-{Guid.NewGuid():N}";
         var received = Channel.CreateUnbounded<IReadOnlyList<string>>();
         using var stop = new CancellationTokenSource();

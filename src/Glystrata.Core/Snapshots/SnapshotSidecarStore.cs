@@ -232,7 +232,7 @@ public sealed class SnapshotSidecarStore
 
             var attributes = File.GetAttributes(sidecarPath);
             var isHidden = attributes.HasFlag(FileAttributes.Hidden);
-            if (isHidden == hidden || IsSomethingElse(sidecarPath))
+            if (isHidden == hidden || !MayHandleAsSidecar(sidecarPath))
             {
                 return;
             }
@@ -248,7 +248,7 @@ public sealed class SnapshotSidecarStore
     public static void RenameSidecar(string oldSourcePath, string newSourcePath)
     {
         var oldSidecar = GetSidecarPath(oldSourcePath);
-        if (!IsSomethingElse(oldSidecar))
+        if (MayHandleAsSidecar(oldSidecar))
         {
             MoveIfExists(oldSidecar, GetSidecarPath(newSourcePath));
         }
@@ -352,13 +352,15 @@ public sealed class SnapshotSidecarStore
                     throw new SnapshotSidecarException(SnapshotSidecarProblem.Corrupt);
                 }
 
+                // "kind" decides first, wherever it sits: a settings file is never "too new" or "damaged".
+                if (root.EnumerateObject().Any(property => property.NameEquals("kind")))
+                {
+                    throw new SnapshotSidecarException(SnapshotSidecarProblem.NotSnapshotSidecar);
+                }
+
                 JsonElement? snapshots = null;
                 foreach (var property in root.EnumerateObject())
                 {
-                    if (property.NameEquals("kind"))
-                    {
-                        throw new SnapshotSidecarException(SnapshotSidecarProblem.NotSnapshotSidecar);
-                    }
                     if (property.Name.Equals("schemaVersion", StringComparison.OrdinalIgnoreCase) &&
                         property.Value.ValueKind == JsonValueKind.Number &&
                         (!property.Value.TryGetInt32(out var version) || version > SnapshotSidecar.SupportedSchemaVersion))
@@ -378,8 +380,22 @@ public sealed class SnapshotSidecarStore
                 }
             }
 
-            return JsonSerializer.Deserialize<SnapshotSidecar>(json, _options)
+            var sidecar = JsonSerializer.Deserialize<SnapshotSidecar>(json, _options)
                 ?? throw new SnapshotSidecarException(SnapshotSidecarProblem.Corrupt);
+            // Every entry any build has written has an id and a time; text and note may come back null
+            // from an explicit "null" and are read as empty.
+            if (sidecar.Snapshots.Any(entry => entry is null || entry.Id == Guid.Empty || entry.CreatedUtc == default))
+            {
+                throw new SnapshotSidecarException(SnapshotSidecarProblem.Corrupt);
+            }
+
+            foreach (var entry in sidecar.Snapshots)
+            {
+                entry.Text ??= string.Empty;
+                entry.Note ??= string.Empty;
+            }
+
+            return sidecar;
         }
         catch (JsonException exception)
         {
@@ -423,7 +439,18 @@ public sealed class SnapshotSidecarStore
         }
     }
 
-    /// <summary>True when the file at a sidecar's name is in fact another kind of file, such as an
-    /// exported settings file, which must not be hidden, moved or rewritten as if it were the history.</summary>
-    private static bool IsSomethingElse(string path) => Inspect(path) == SnapshotSidecarProblem.NotSnapshotSidecar;
+    /// <summary>False when the file at a sidecar's name is in fact another kind of file, such as an
+    /// exported settings file, or cannot be read to tell: either way it must not be hidden or moved as if
+    /// it were the history.</summary>
+    private static bool MayHandleAsSidecar(string path)
+    {
+        try
+        {
+            return Inspect(path, requireReadable: true) != SnapshotSidecarProblem.NotSnapshotSidecar;
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+    }
 }
