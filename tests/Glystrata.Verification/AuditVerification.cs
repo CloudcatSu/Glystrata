@@ -145,6 +145,39 @@ internal static class AuditVerification
             "{\"schemaVersion\":1,\"sourcePath\":\"x\",\"snapshots\":[{\"id\":\"8f0c3f0e-1b3e-4c55-9d4f-0a5a2b6c7d8e\",\"createdUtc\":\"2026-01-01T00:00:00Z\",\"text\":\"old\",\"encoding\":0,\"lineEnding\":1}]}");
         VerificationAssert.Equal(1, Wait(snapshots.ListAsync(oldSource)).Count, "舊版快照檔應照常讀取。");
 
+        // A file whose contents cannot be read might be a settings export: deleting all refuses and keeps it.
+        // FileShare.Delete without Read: reading fails while deleting would still go through.
+        var lockedSource = Path.Combine(directory, "locked.md");
+        File.WriteAllText(lockedSource, "text");
+        var lockedSidecar = SnapshotSidecarStore.GetSidecarPath(lockedSource);
+        File.WriteAllText(lockedSidecar, settingsJson);
+        using (new FileStream(lockedSidecar, FileMode.Open, FileAccess.Read, FileShare.Delete))
+        {
+            ExpectIOException(() => snapshots.DeleteAllAsync(lockedSource), "讀不到內容的 .gss，刪除全部");
+            VerificationAssert.True(File.Exists(lockedSidecar), "讀不到內容的 .gss，刪除全部不可刪檔。");
+        }
+        VerificationAssert.Equal(settingsJson, File.ReadAllText(lockedSidecar), "讀不到內容的 .gss，刪除全部後必須完全不動。");
+
+        // Creating a snapshot over a sidecar that cannot be read refuses too, leaving bytes and time alone.
+        // The content is a valid history, so only the failed read can stop the write.
+        File.WriteAllText(lockedSidecar, "{\"schemaVersion\":1,\"sourcePath\":\"x\",\"snapshots\":[]}");
+        var lockedBytes = File.ReadAllBytes(lockedSidecar);
+        var lockedTime = File.GetLastWriteTimeUtc(lockedSidecar);
+        using (var lockedDocument = new DocumentManager().Open(lockedSource))
+        {
+            lockedDocument.TextDocument.Text = "edited";
+            using (new FileStream(lockedSidecar, FileMode.Open, FileAccess.Read, FileShare.Delete))
+            {
+                ExpectIOException(() => snapshots.CreateAsync(lockedDocument, 20), "讀不到內容的 .gss，建立快照");
+                // The store's own write, which does not read first: only its guard can stop it.
+                var entry = new SnapshotInfo(Guid.NewGuid(), DateTime.UtcNow, "x", FileEncodingKind.Utf8, LineEndingKind.Lf, null);
+                ExpectIOException(() => new SnapshotSidecarStore().WriteAsync(lockedSource, [entry]), "讀不到內容的 .gss，直接寫入");
+            }
+            VerificationAssert.Equal("edited", lockedDocument.Text, "寫入快照被拒不可動到緩衝區。");
+        }
+        VerificationAssert.True(lockedBytes.SequenceEqual(File.ReadAllBytes(lockedSidecar)), "讀不到內容的 .gss，寫入被拒後位元組必須不變。");
+        VerificationAssert.Equal(lockedTime, File.GetLastWriteTimeUtc(lockedSidecar), "讀不到內容的 .gss，寫入被拒後修改時間必須不變。");
+
         MacInterop(snapshots, directory);
     }
 
@@ -209,6 +242,20 @@ internal static class AuditVerification
             ExpectProblem(() => snapshots.DeleteAllAsync(source), problem, $"{name}：刪除全部");
             VerificationAssert.Equal(content, File.ReadAllText(sidecar), $"{name}：刪除全部被拒後 .gss 必須完全不動。");
         }
+    }
+
+    private static void ExpectIOException(Func<Task> action, string label)
+    {
+        try
+        {
+            action().GetAwaiter().GetResult();
+        }
+        catch (IOException exception) when (exception is not SnapshotSidecarException)
+        {
+            return;
+        }
+
+        throw new InvalidOperationException($"{label}應丟出 IOException。");
     }
 
     private static void ExpectProblem(Func<Task> action, SnapshotSidecarProblem expected, string label)

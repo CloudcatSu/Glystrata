@@ -200,8 +200,9 @@ public sealed class SnapshotSidecarStore
         IEnumerable<SnapshotInfo> snapshots,
         CancellationToken cancellationToken)
     {
-        // Never replace a file under the sidecar's name that is not a history this build understands.
-        if (Inspect(GetSidecarPath(fullPath)) is { } problem)
+        // Never replace a file under the sidecar's name that is not a history this build understands,
+        // nor one whose contents cannot be read to tell.
+        if (Inspect(GetSidecarPath(fullPath), requireReadable: true) is { } problem)
         {
             throw new SnapshotSidecarException(problem);
         }
@@ -289,14 +290,14 @@ public sealed class SnapshotSidecarStore
     }
 
     /// <summary>A file that turns out to be a settings export or a newer format is left alone, and so is
-    /// everything else (nothing is deleted). A damaged sidecar may still go: deleting it is the way out
-    /// of a history that will not open.</summary>
+    /// everything else (nothing is deleted). So is a file whose contents cannot be read: it may be either.
+    /// A damaged sidecar may still go: deleting it is the way out of a history that will not open.</summary>
     private static void DeleteAllCore(string sourcePath)
     {
         var paths = new[] { GetSidecarPath(sourcePath) }.Concat(LegacyPaths(sourcePath)).Where(File.Exists).ToArray();
         foreach (var path in paths)
         {
-            if (Inspect(path) is { } problem && problem != SnapshotSidecarProblem.Corrupt)
+            if (Inspect(path, requireReadable: true) is { } problem && problem != SnapshotSidecarProblem.Corrupt)
             {
                 throw new SnapshotSidecarException(problem);
             }
@@ -387,8 +388,9 @@ public sealed class SnapshotSidecarStore
     }
 
     /// <summary>What is wrong with the file at <paramref name="path"/> as a sidecar, or null when it is a
-    /// usable sidecar or cannot be read at all (a missing or locked file is not "something else").</summary>
-    private static SnapshotSidecarProblem? Inspect(string path)
+    /// usable sidecar or cannot be read at all (a missing or locked file is not "something else").
+    /// With <paramref name="requireReadable"/>, a file that exists but cannot be read throws an IOException instead.</summary>
+    private static SnapshotSidecarProblem? Inspect(string path, bool requireReadable = false)
     {
         string json;
         try
@@ -397,7 +399,17 @@ public sealed class SnapshotSidecarStore
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            return null;
+            if (!requireReadable || !File.Exists(path))
+            {
+                return null;
+            }
+
+            if (exception is IOException)
+            {
+                throw;
+            }
+
+            throw new IOException(exception.Message, exception);
         }
 
         try
