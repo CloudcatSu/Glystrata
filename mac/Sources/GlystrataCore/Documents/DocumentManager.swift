@@ -148,8 +148,10 @@ public final class DocumentManager {
     /// the write has succeeded, so a failed Save As leaves it exactly where it was.
     ///
     /// A plain save looks at the file once more right before writing and writes nothing if another
-    /// program has changed it since, unless the user agreed to replace that exact version. Save As
-    /// skips that check: the save panel has already asked whether to replace the file there.
+    /// program has changed it since, unless the user agreed to replace that exact version. A file
+    /// that is gone is put back; one that is there but cannot be looked at is not written over
+    /// blind, and the save fails. Save As skips that check: the save panel has already asked
+    /// whether to replace the file there.
     private func enqueueSave(_ document: DocumentSession, to newPath: String?) async -> SaveResult {
         let previous = saveTails[document.sessionID]
         let task = Task { @MainActor () -> SaveResult in
@@ -158,8 +160,18 @@ public final class DocumentManager {
                 return .failed("未命名文件必須先另存新檔。")
             }
 
-            if newPath == nil, let onDisk = try? FileFingerprint.read(path: path), !document.mayOverwrite(onDisk) {
-                return .externalConflict
+            if newPath == nil {
+                do {
+                    if !document.mayOverwrite(try FileFingerprint.read(path: path)) {
+                        return .externalConflict
+                    }
+                } catch CocoaError.fileReadNoSuchFile {
+                    // Deleted or moved away: writing puts it back.
+                } catch {
+                    let message = "儲存失敗：\(error.localizedDescription)"
+                    document.setSaveError(message)
+                    return .failed(message)
+                }
             }
             var targetKey: String?
             if newPath != nil {

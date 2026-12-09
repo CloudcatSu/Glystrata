@@ -351,8 +351,16 @@ extension AppModel {
                   document.lastSnapshotText.map({ !$0.utf16.elementsEqual(document.text.utf16) }) ?? true else {
                 continue
             }
-            // A snapshot that cannot be written must not interrupt the editing.
-            _ = try? await snapshots.create(for: document, maxSnapshots: settings.maxSnapshotsPerFile)
+            // A snapshot that cannot be written must not interrupt the editing. A file under the
+            // sidecar's name that is not a history this build can change is tried again only once
+            // the text has changed, not every round of the timer.
+            do {
+                _ = try await snapshots.create(for: document, maxSnapshots: settings.maxSnapshotsPerFile)
+            } catch GlystrataError.notSnapshotSidecar, GlystrataError.snapshotSidecarTooNew, GlystrataError.corruptSnapshotSidecar {
+                document.lastSnapshotText = document.text
+            } catch {
+                // Anything else, such as a full disk, is tried again on the next round.
+            }
         }
     }
 

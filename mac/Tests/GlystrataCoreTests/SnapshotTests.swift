@@ -334,6 +334,53 @@ import Testing
         #expect(try readText(root.file("other.md.gss")) == "{ \"something\": \"else\" }")
     }
 
+    @Test func sidecarsAreStrictJSON() async throws {
+        let root = try TemporaryDirectory()
+        let path = try root.write("x", to: "commented.md")
+        let commented = """
+            // a comment
+            { "schemaVersion": 1, "sourcePath": "commented.md", "snapshots": [], }
+            """
+        try root.write(commented, to: "commented.md.gss")
+
+        await #expect(throws: GlystrataError.corruptSnapshotSidecar) {
+            try await SnapshotService().list(path)
+        }
+        #expect(try readText(root.file("commented.md.gss")) == commented)
+    }
+
+    @Test func writingDirectlyStillLeavesOtherFilesAlone() async throws {
+        let root = try TemporaryDirectory()
+        let store = SnapshotSidecarStore()
+        let entry = SnapshotInfo(id: UUID(), createdUtc: Date(), text: "x", encoding: .utf8, lineEnding: .lf, sourceFingerprint: nil)
+
+        let settingsPath = try root.write("x", to: "settings.md")
+        let settings = String(decoding: try SettingsFile.export(AppSettings()), as: UTF8.self)
+        try root.write(settings, to: "settings.md.gss")
+        await #expect(throws: GlystrataError.notSnapshotSidecar) { try await store.write(settingsPath, snapshots: [entry]) }
+        #expect(try readText(root.file("settings.md.gss")) == settings)
+
+        let futurePath = try root.write("x", to: "future.md")
+        let future = "{ \"schemaVersion\": 2, \"snapshots\": [] }"
+        try root.write(future, to: "future.md.gss")
+        await #expect(throws: GlystrataError.snapshotSidecarTooNew) { try await store.write(futurePath, snapshots: [entry]) }
+        #expect(try readText(root.file("future.md.gss")) == future)
+
+        let unreadablePath = try root.write("x", to: "unreadable.md")
+        try root.write("{}", to: "unreadable.md.gss")
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: root.file("unreadable.md.gss"))
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: root.file("unreadable.md.gss")) }
+        await #expect(throws: (any Error).self) { try await store.write(unreadablePath, snapshots: [entry]) }
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: root.file("unreadable.md.gss"))
+        #expect(try readText(root.file("unreadable.md.gss")) == "{}")
+
+        // A damaged one is rebuilt.
+        let damagedPath = try root.write("x", to: "damaged.md")
+        try root.write("{ not json", to: "damaged.md.gss")
+        try await store.write(damagedPath, snapshots: [entry])
+        #expect(try await store.read(damagedPath).map(\.id) == [entry.id])
+    }
+
     @Test func aDamagedSidecarCanStillBeDeleted() async throws {
         let root = try TemporaryDirectory()
         let path = try root.write("x", to: "damaged.md")

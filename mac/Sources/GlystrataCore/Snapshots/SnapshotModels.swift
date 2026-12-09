@@ -62,9 +62,10 @@ struct SnapshotSidecar: Codable {
     }
 
     /// Reads a file found where a sidecar should be, telling a real sidecar apart from an exported
-    /// settings file (same `.gss` extension, marked by `kind`) and from a newer format.
+    /// settings file (same `.gss` extension, marked by `kind`) and from a newer format. Strict JSON,
+    /// as on Windows: only the apps write sidecars, and they write no comments.
     static func decode(_ data: Data) throws -> SnapshotSidecar {
-        guard let object = (try? JSONSerialization.jsonObject(with: data, options: [.json5Allowed])) as? [String: Any] else {
+        guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             throw GlystrataError.corruptSnapshotSidecar
         }
         if object["kind"] != nil {
@@ -73,8 +74,10 @@ struct SnapshotSidecar: Codable {
         if let version = object["schemaVersion"] as? NSNumber, version.intValue > supportedSchemaVersion {
             throw GlystrataError.snapshotSidecarTooNew
         }
+        let decoder = CoreJSON.makeDecoder()
+        decoder.allowsJSON5 = false
         do {
-            return try CoreJSON.makeDecoder().decode(SnapshotSidecar.self, from: data)
+            return try decoder.decode(SnapshotSidecar.self, from: data)
         } catch {
             throw GlystrataError.corruptSnapshotSidecar
         }

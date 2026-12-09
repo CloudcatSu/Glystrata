@@ -151,12 +151,21 @@ public actor SnapshotSidecarStore {
         try? FileManager.default.moveItem(atPath: oldPath, toPath: newPath)
     }
 
+    /// Never replaces a settings export or a newer format under the sidecar's name, nor a file it
+    /// cannot read to tell. A damaged sidecar may be written over: that rebuilds the history.
     private func writeCore(_ fullPath: String, snapshots: [SnapshotInfo]) throws {
+        let sidecarPath = Self.sidecarPath(for: fullPath)
+        if PathUtilities.fileExists(sidecarPath) {
+            do {
+                _ = try SnapshotSidecar.decode(Data(contentsOf: URL(fileURLWithPath: sidecarPath)))
+            } catch GlystrataError.corruptSnapshotSidecar {
+            }
+        }
         let sidecar = SnapshotSidecar(
             sourcePath: fullPath,
             snapshots: snapshots.sorted { $0.createdUtc > $1.createdUtc }.map(SnapshotEntry.init))
         let data = try CoreJSON.makeEncoder().encode(sidecar)
-        try AtomicFileWriter.writeText(String(decoding: data, as: UTF8.self), to: Self.sidecarPath(for: fullPath))
+        try AtomicFileWriter.writeText(String(decoding: data, as: UTF8.self), to: sidecarPath)
         Self.applyVisibility(fullPath, hidden: hideSidecarFiles)
     }
 

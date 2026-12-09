@@ -2,7 +2,8 @@
 
 2026/12/09 用 Codex CLI 唯讀稽核 v1.2.4（master 6513731），找到 16 項。Cloud 決定：第 9 項（Mac 版 ad-hoc 簽章、不公證）維持現狀，其他全部修。
 
-- Mac 這邊：分支 `mac/audit-fixes`，已完成並通過 `swift test`（139 項）。
+- Mac 這邊：分支 `mac/audit-fixes`（PR #11），已完成並通過 `swift test`（2026/12/10 對齊後 144 項）。
+- Windows 這邊：分支 `win/audit-fixes`（PR #12）。2026/12/10 Cloud 逐行比對兩個 PR，差異一律選定一邊，結果寫進下面 1-1 與 1-3 的「細節」。
 - Windows 這邊：這台 Mac 沒有 .NET，沒辦法建置和測試，交給 Windows 的 session 實作。下面第 1 節是兩邊共用的行為規格，Windows 照著做，兩邊才會一致。
 
 ## 1. 兩邊共用的行為
@@ -27,6 +28,15 @@
 - 另存新檔不做這個檢查：存檔對話框已經問過要不要取代。
 - 重新載入成功、或存檔成功之後，「同意覆寫的版本」清掉。
 
+細節（2026/12/10 兩邊對齊後的最終答案）：
+
+- **保留本機內容，但文件沒有未存修改**：只記下同意覆寫的版本，不存檔。之後真的存檔（例如按 ⌘S／Ctrl+S，即使沒有修改也會寫）才用本機內容覆寫那個版本。若是手動存檔途中問到並選了保留本機內容，那次存檔照常寫入。
+- **自動儲存前遇到磁碟版本變了**：沒問過的新版本 → 跳出詢問；已經問過、還未決的同一個版本 → 不再問，只暫停自動儲存（狀態列 `status.externalPending`）。寫入前那一刻才發現被改（回報外部衝突）→ 這次不寫，交給定時檢查去問。
+- **讀不到磁碟 fingerprint**：
+  - App 層（決定要不要問）：讀不到就放行，不問，交給存檔本身處理。
+  - 存檔核心（寫入前的檢查）：檔案不存在 → 照常寫（放回去）。檔案存在但讀不到 fingerprint（被鎖住、沒有權限）→ **不寫**，當作一般存檔失敗並顯示錯誤，文件保持未存狀態。
+- **手動存檔的重試**：問完、寫入前又被改（外部衝突）→ 回頭再問一次，**最多 2 輪**。2 輪都衝突 → 標成未決（狀態列顯示 `status.externalPending`），回傳存檔失敗，不另外跳錯誤。
+
 Mac 的做法：`DocumentSession.acceptedDiskFingerprint`／`mayOverwrite`、`DocumentManager.enqueueSave` 寫入前的檢查、`SaveResult.isExternalConflict`、`AppModel.pendingExternalChanges` 與 `resolveExternalChange(of:askingAgain:)`。
 
 ### 1-2 另存新檔（稽核第 2 項）
@@ -45,6 +55,14 @@ Mac 的做法：`DocumentSession.acceptedDiskFingerprint`／`mayOverwrite`、`Do
 | `schemaVersion` 大於 1 | 較新版本 | 讀／建快照／刪除：丟 `snapshotSidecarTooNew`，檔案不動。 |
 | 沒有 `snapshots` 陣列，或 JSON 壞掉 | 損壞 | 讀／建快照：丟 `corruptSnapshotSidecar`，檔案不動。**刪除允許**（這是從打不開的歷史脫身的方法）。 |
 | 其餘 | 正常快照檔 | 照舊。 |
+
+細節（2026/12/10 兩邊對齊後的最終答案）：
+
+- **嚴格 JSON**：`.gss` 只接受標準 JSON，不接受註解、結尾逗號（機器寫的檔不會有）。不合格就是損壞。設定檔匯入另當別論，那是人可能手改的檔。
+- **寫入前一律檢查**：所有寫入快照檔的路徑（包括核心層直接寫入的公開方法，不只「讀 → 改 → 寫」那條）在寫之前都先判斷既有檔案：不是快照檔、較新版本 → 丟錯、不寫；損壞 → 可以覆寫（等於重建歷史）。
+- **讀不到內容（無法判斷種類）**：刪除全部 → 丟錯、不刪。寫入 → Mac 目前同樣丟錯、不寫（見下方待 Cloud 確認）。
+- **自動快照遇到不能用的快照檔**（不是快照檔、較新版本、損壞）：把「上次快照的文字」設成目前文字，等文字再改了才再試，不在每次計時都重試。其他錯誤（例如磁碟滿）照舊下次再試。
+- **待 Cloud 確認**：寫入時既有 `.gss` 讀不到內容，Windows `Inspect` 回傳 null（放行寫入），Mac 為了跟「刪除全部」一致選了不寫。建議兩邊都不寫：看不出是什麼檔，就不要原子替換掉它。
 
 依據：每個版本寫出的快照檔都有 `snapshots`（清空時是直接刪檔），舊版命名（`.glystrata-snapshots.json`、`.mdeditor-snapshots.json`）的檔案也有，所以這個要求不會擋到舊檔。
 
@@ -107,4 +125,9 @@ Windows 版的 `status.externalPending` 把「⌘S」換成「Ctrl+S」。
 ## 4. 還沒做的驗證
 
 - **Mac 實機操作**：外部修改對話框（比較 → 狀態列顯示暫停、自動儲存不覆寫 → ⌘S 再問 → 保留本機內容後存檔）、Esc 不再關掉對話框、另存到已開啟的檔案。2026/12/09 稽核修正當下螢幕鎖著，沒辦法操作介面。
-- **兩邊互通**：Windows 改完後，確認雙方都認得對方的 `.gss`，也都會拒絕對方匯出的設定檔。
+- **兩邊互通**：
+  - Windows 那半：`tests/Glystrata.Verification/AuditVerification.cs` 的 `MacInterop`（用 `docs/reference/mac-snapshots/` 的 Mac 樣本）。
+  - Mac 那半，2026/12/10 完成：`mac/Tests/GlystrataCoreTests/WindowsInteropTests.swift`。樣本照 `win/audit-fixes` c2b30f0 的寫法逐字構造（System.Text.Json 縮排、CRLF、`kind` 加在最後、小寫 GUID、7 位小數時間、`notice` 在最前、`sourcePath` 是 Windows 路徑）。
+    - Windows 匯出的設定檔放在 `notes.md.gss`：讀、建快照、刪除全部都丟 `notSnapshotSidecar`；改名不搬、不設隱藏；檔案逐位元組相同、修改時間不變。
+    - Windows 寫的快照檔（3 筆）：Mac 讀到全部 3 筆、備註、文字（含 CRLF）、編碼、fingerprint；新增一筆後寫回，仍是有效格式（無 `kind`、`schemaVersion` 1、每筆欄位與數字代碼齊全），再讀回 4 筆，原本 3 筆的 id、文字、備註不變。
+    - 已知差異（不影響功能）：Mac 寫回時把 .NET 的 7 位小數時間截成毫秒。快照時間與 fingerprint 時間兩邊都只用來排序與顯示，不拿來比對。

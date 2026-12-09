@@ -301,7 +301,7 @@ final class AppModel {
         }
 
         // Asked again on every round: the file can change once more while the question is up.
-        for _ in 0..<3 {
+        for _ in 0..<2 {
             if let choice = resolveExternalChange(of: view.document, askingAgain: true), choice != .keepLocal {
                 return false
             }
@@ -313,6 +313,10 @@ final class AppModel {
                 showError(localization.get("error.save"), detail: message(for: result))
             }
             return result.success
+        }
+        // Still changing underneath: left undecided, which the status bar shows and auto-save respects.
+        if let path = view.document.filePath, let current = try? FileFingerprint.read(path: path) {
+            pendingExternalChanges[view.document.sessionID] = current
         }
         return false
     }

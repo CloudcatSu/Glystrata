@@ -195,6 +195,27 @@ import Testing
         #expect(try readText(path) == "restored")
     }
 
+    @Test func aFileThatIsThereButCannotBeLookedAtIsNotWrittenOver() async throws {
+        let root = try TemporaryDirectory()
+        let folder = root.file("locked")
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: false)
+        let path = folder + "/doc.md"
+        try Data("original".utf8).write(to: URL(fileURLWithPath: path))
+        let manager = DocumentManager()
+        let document = try manager.open(path)
+        document.updateText("local")
+        // A folder that cannot be searched: the file is there, but its size and date cannot be read.
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: folder)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder) }
+
+        let saved = await manager.save(document)
+        #expect(!saved.success)
+        #expect(!saved.isExternalConflict)
+        #expect(document.isModified)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder)
+        #expect(try readText(path) == "original")
+    }
+
     @Test func saveAsOntoAFileOpenInAnotherTabIsRefused() async throws {
         let root = try TemporaryDirectory()
         let target = try root.write("open elsewhere", to: "target.md")
