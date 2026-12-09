@@ -65,7 +65,8 @@ struct SnapshotSidecar: Codable {
     /// settings file (same `.gss` extension, marked by `kind`) and from a newer format. Strict JSON,
     /// as on Windows: only the apps write sidecars, and they write no comments.
     static func decode(_ data: Data) throws -> SnapshotSidecar {
-        guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+        guard !CoreJSON.hasTrailingComma(data),
+              let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             throw GlystrataError.corruptSnapshotSidecar
         }
         if object["kind"] != nil {

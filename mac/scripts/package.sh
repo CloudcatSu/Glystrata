@@ -51,5 +51,10 @@ zip="../dist/$name.zip"
 # ditto keeps the bundle's symlinks, permissions and signature intact, which plain zip does not,
 # and replaces a zip left from an earlier run. Extended attributes stay out: they would unpack as
 # "._" files elsewhere, and the signature lives inside the bundle anyway.
-ditto -c -k --norsrc --noextattr --noacl --keepParent "$staging" "$zip"
+# Written beside the final name first, so an interrupted run never leaves a half-written zip there.
+partial="$(mktemp "../dist/.$name.XXXXXX")"
+trap 'rm -f "$partial"' EXIT
+ditto -c -k --norsrc --noextattr --noacl --keepParent "$staging" "$partial"
+chmod 644 "$partial"
+mv -f "$partial" "$zip"
 echo "Package: $(cd ../dist && pwd)/$(basename "$zip")"

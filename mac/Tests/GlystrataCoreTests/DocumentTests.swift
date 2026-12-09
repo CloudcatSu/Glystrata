@@ -270,6 +270,21 @@ import Testing
         #expect(manager.findDocument(root.file("moved.md")) == nil)
     }
 
+    @Test func aSaveAsFinishingAfterItsLastTabClosedDoesNotReopenIt() async throws {
+        let root = try TemporaryDirectory()
+        let path = try root.write("x", to: "closing.md")
+        let manager = DocumentManager()
+        let view = try manager.openView(path, paneID: UUID())
+        let target = root.file("saved-while-closing.md")
+
+        async let saved = manager.saveAs(view.document, to: target)
+        manager.closeView(view.viewID)
+        #expect(await saved.success)
+        #expect(try readText(target) == "x")
+        #expect(manager.findDocument(target) == nil)
+        #expect(manager.documents.isEmpty)
+    }
+
     @Test func pathKeysFoldCaseOnlyWhereTheVolumeDoes() throws {
         let root = try TemporaryDirectory()
         let lower = root.file("case.md")

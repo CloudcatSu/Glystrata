@@ -151,15 +151,13 @@ public actor SnapshotSidecarStore {
         try? FileManager.default.moveItem(atPath: oldPath, toPath: newPath)
     }
 
-    /// Never replaces a settings export or a newer format under the sidecar's name, nor a file it
-    /// cannot read to tell. A damaged sidecar may be written over: that rebuilds the history.
+    /// Never replaces anything under the sidecar's name that is not a history this build can read:
+    /// a settings export, a newer format, a damaged sidecar, or a file it cannot read to tell.
+    /// Deleting all snapshots is the one way to clear a damaged sidecar.
     private func writeCore(_ fullPath: String, snapshots: [SnapshotInfo]) throws {
         let sidecarPath = Self.sidecarPath(for: fullPath)
         if PathUtilities.fileExists(sidecarPath) {
-            do {
-                _ = try SnapshotSidecar.decode(Data(contentsOf: URL(fileURLWithPath: sidecarPath)))
-            } catch GlystrataError.corruptSnapshotSidecar {
-            }
+            _ = try SnapshotSidecar.decode(Data(contentsOf: URL(fileURLWithPath: sidecarPath)))
         }
         let sidecar = SnapshotSidecar(
             sourcePath: fullPath,

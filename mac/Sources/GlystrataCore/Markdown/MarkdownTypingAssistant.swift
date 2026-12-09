@@ -33,7 +33,7 @@ public enum MarkdownTypingAssistant {
     // CommonMark caps an ordered marker at nine digits; a longer run is plain text, and the cap
     // also keeps the next number well inside Int.
     private static let listMarker = try! NSRegularExpression(
-        pattern: #"^([ \t]*)([-*+]|\d{1,9}[.)])(\s\[[ xX]\])?(\s.*)?$"#)
+        pattern: #"^([ \t]*)([-*+]|[0-9]{1,9}[.)])(\s\[[ xX]\])?(\s.*)?$"#)
 
     private static let symbols: [(trigger: String, replacement: String)] = [
         ("<->", "↔"),

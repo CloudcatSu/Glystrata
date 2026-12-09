@@ -499,8 +499,12 @@ extension AppModel {
 
     /// Asks about each unsaved document in turn. False means the user backed out of quitting.
     func resolveUnsavedDocuments() async -> Bool {
-        for document in documents.documents where document.isModified {
+        // Round again until nothing is left: typing can go on while a save is written, including
+        // in a document already asked about.
+        var settled = Set<UUID>()
+        while let document = documents.documents.first(where: { $0.isModified && !settled.contains($0.sessionID) }) {
             guard let view = documents.views.first(where: { $0.document === document }) else {
+                settled.insert(document.sessionID)
                 continue
             }
             // Bring the document in question to the front, so the question has a subject.
@@ -515,7 +519,7 @@ extension AppModel {
                     return false
                 }
             case .discard:
-                break
+                settled.insert(document.sessionID)
             case .cancel:
                 return false
             }

@@ -314,10 +314,11 @@ final class AppModel {
             }
             return result.success
         }
-        // Still changing underneath: left undecided, which the status bar shows and auto-save respects.
-        if let path = view.document.filePath, let current = try? FileFingerprint.read(path: path) {
-            pendingExternalChanges[view.document.sessionID] = current
-        }
+        // Still changing underneath: left undecided, which the status bar shows and auto-save
+        // respects. Marked with the version the user last saw, not the newest one, so the timer
+        // still asks about the version nobody has been shown.
+        pendingExternalChanges[view.document.sessionID] = view.document.acceptedDiskFingerprint
+            ?? FileFingerprint(length: -1, lastWriteTimeUtc: .distantPast)
         return false
     }
 

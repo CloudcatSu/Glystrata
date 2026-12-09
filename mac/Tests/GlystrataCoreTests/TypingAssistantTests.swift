@@ -39,7 +39,8 @@ import Testing
 
     // CommonMark stops at nine digits, so a longer number is ordinary text, not a list to continue;
     // Int.max used to crash on the increment.
-    @Test(arguments: ["1234567890. long\n", "9223372036854775807. max\n", "99999999999999999999. huge\n"])
+    // Only ASCII digits count, as in CommonMark: "١." (Arabic-Indic one) is text.
+    @Test(arguments: ["1234567890. long\n", "9223372036854775807. max\n", "99999999999999999999. huge\n", "١. item\n", "１. item\n"])
     func overlongNumbersAreNotLists(_ input: String) {
         #expect(continued(input) == nil)
     }

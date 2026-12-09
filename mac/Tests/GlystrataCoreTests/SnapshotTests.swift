@@ -334,19 +334,20 @@ import Testing
         #expect(try readText(root.file("other.md.gss")) == "{ \"something\": \"else\" }")
     }
 
-    @Test func sidecarsAreStrictJSON() async throws {
+    @Test(arguments: [
+        "// a comment\n{ \"schemaVersion\": 1, \"sourcePath\": \"x\", \"snapshots\": [] }",
+        "{ \"schemaVersion\": 1, \"sourcePath\": \"x\", \"snapshots\": [], }",
+        "{ \"schemaVersion\": 1, \"sourcePath\": \"x\", \"snapshots\": [{ \"id\": \"0B7E5B8E-3F4A-4C1D-9A2B-7C6D5E4F3A21\", \"createdUtc\": \"2026-12-09T08:00:00Z\", },] }",
+    ])
+    func sidecarsAreStrictJSON(_ content: String) async throws {
         let root = try TemporaryDirectory()
-        let path = try root.write("x", to: "commented.md")
-        let commented = """
-            // a comment
-            { "schemaVersion": 1, "sourcePath": "commented.md", "snapshots": [], }
-            """
-        try root.write(commented, to: "commented.md.gss")
+        let path = try root.write("x", to: "loose.md")
+        try root.write(content, to: "loose.md.gss")
 
         await #expect(throws: GlystrataError.corruptSnapshotSidecar) {
             try await SnapshotService().list(path)
         }
-        #expect(try readText(root.file("commented.md.gss")) == commented)
+        #expect(try readText(root.file("loose.md.gss")) == content)
     }
 
     @Test func writingDirectlyStillLeavesOtherFilesAlone() async throws {
@@ -374,11 +375,11 @@ import Testing
         try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: root.file("unreadable.md.gss"))
         #expect(try readText(root.file("unreadable.md.gss")) == "{}")
 
-        // A damaged one is rebuilt.
+        // A damaged one stays as it is too; only deleting all snapshots clears it.
         let damagedPath = try root.write("x", to: "damaged.md")
         try root.write("{ not json", to: "damaged.md.gss")
-        try await store.write(damagedPath, snapshots: [entry])
-        #expect(try await store.read(damagedPath).map(\.id) == [entry.id])
+        await #expect(throws: GlystrataError.corruptSnapshotSidecar) { try await store.write(damagedPath, snapshots: [entry]) }
+        #expect(try readText(root.file("damaged.md.gss")) == "{ not json")
     }
 
     @Test func aDamagedSidecarCanStillBeDeleted() async throws {

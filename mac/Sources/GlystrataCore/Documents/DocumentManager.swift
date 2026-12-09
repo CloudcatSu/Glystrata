@@ -212,10 +212,12 @@ public final class DocumentManager {
 
     private func rekey(_ document: DocumentSession, to path: String) {
         let oldKey = document.documentKey
+        // Its last tab may have closed while the file was written; a closed document owns no path.
+        let isStillOpen = documentsByKey[oldKey] === document
         document.setFilePath(path)
-        if documentsByKey[oldKey] === document {
+        if isStillOpen {
             documentsByKey.removeValue(forKey: oldKey)
+            documentsByKey[document.documentKey] = document
         }
-        documentsByKey[document.documentKey] = document
     }
 }
