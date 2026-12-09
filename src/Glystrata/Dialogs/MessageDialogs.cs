@@ -8,7 +8,16 @@ namespace Glystrata.Dialogs;
 /// </summary>
 public static class MessageDialogs
 {
-    public static int Show(Window? owner, LocalizationService localization, string title, string message, params string[] buttons)
+    /// <summary>Esc presses the last button, as a Cancel button would.</summary>
+    public static int Show(Window? owner, LocalizationService localization, string title, string message, params string[] buttons) =>
+        ShowCore(owner, localization, title, message, buttons, lastButtonCancels: true);
+
+    /// <summary>For questions whose last answer is not a safe "cancel": no button answers Esc, which
+    /// (like the title bar's close button) dismisses the dialog and returns -1.</summary>
+    public static int ShowWithoutCancelButton(Window? owner, LocalizationService localization, string title, string message, params string[] buttons) =>
+        ShowCore(owner, localization, title, message, buttons, lastButtonCancels: false);
+
+    private static int ShowCore(Window? owner, LocalizationService localization, string title, string message, string[] buttons, bool lastButtonCancels)
     {
         if (buttons.Length == 0)
         {
@@ -66,7 +75,7 @@ public static class MessageDialogs
                 Margin = new Thickness(6, 0, 0, 0),
                 MinWidth = 88,
                 IsDefault = isDefault,
-                IsCancel = index == buttons.Length - 1
+                IsCancel = lastButtonCancels && index == buttons.Length - 1
             };
             if (isDefault)
             {
@@ -79,6 +88,11 @@ public static class MessageDialogs
                 window.DialogResult = true;
             };
             buttonRow.Children.Add(button);
+        }
+
+        if (!lastButtonCancels)
+        {
+            DialogKeys.AttachEscapeToClose(window);
         }
 
         window.Content = root;

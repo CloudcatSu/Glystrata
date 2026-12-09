@@ -85,14 +85,58 @@ if (-not (Test-Path $publishDir)) {
     throw "Publish output directory not found: $publishDir. Publish first (see notes above), or drop -SkipPublish."
 }
 
+# Sanity-check the staged output before zipping, so a stale or mismatched
+# folder (e.g. -SkipPublish after a version bump, or the other variant's
+# output) can never be packaged under a new name.
+$requiredFiles = @(
+    "Glystrata.exe",
+    "LICENSE.txt",
+    "THIRD-PARTY-NOTICES.txt",
+    "DOTNET-THIRD-PARTY-NOTICES.txt",
+    "TWEMOJI-LICENSE-GRAPHICS.txt"
+)
+foreach ($name in $requiredFiles) {
+    if (-not (Test-Path (Join-Path $publishDir $name) -PathType Leaf)) {
+        throw "Required file missing from ${publishDir}: $name. Not packaging."
+    }
+}
+
+$exePath = Join-Path $publishDir "Glystrata.exe"
+$exeInfo = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($exePath)
+$exeVersion = ($exeInfo.ProductVersion -split '\+')[0]
+if ($exeVersion -ne $version) {
+    throw "Version mismatch: $exePath is v$exeVersion but Directory.Build.props says v$version. Republish (drop -SkipPublish). Not packaging."
+}
+
+# A self-contained single-file exe carries the whole runtime (~80 MB); the
+# framework-dependent one is only a few MB. 30 MB cleanly separates them.
+$exeSizeMB = (Get-Item $exePath).Length / 1MB
+$looksSelfContained = $exeSizeMB -gt 30
+if ($Fdd -and $looksSelfContained) {
+    throw ("Variant mismatch: packaging -Fdd but $exePath looks self-contained ({0:N1} MB). Not packaging." -f $exeSizeMB)
+}
+if (-not $Fdd -and -not $looksSelfContained) {
+    throw ("Variant mismatch: packaging self-contained but $exePath looks framework-dependent ({0:N1} MB). Not packaging." -f $exeSizeMB)
+}
+
 $zipSuffix = if ($Fdd) { "-fdd" } else { "" }
 $zipName = "Glystrata-v$version-win-x64$zipSuffix.zip"
 $zipPath = Join-Path $repoRoot "dist\$zipName"
-if (Test-Path $zipPath) {
-    Remove-Item $zipPath -Force
-}
 
-Compress-Archive -Path (Join-Path $publishDir "*") -DestinationPath $zipPath
+# Build into a temp name and move into place only when complete, so a failure
+# never destroys an existing good zip.
+$tmpZipPath = "$zipPath.tmp.zip"
+if (Test-Path $tmpZipPath) {
+    Remove-Item $tmpZipPath -Force
+}
+try {
+    Compress-Archive -Path (Join-Path $publishDir "*") -DestinationPath $tmpZipPath
+    Move-Item -Path $tmpZipPath -Destination $zipPath -Force
+} finally {
+    if (Test-Path $tmpZipPath) {
+        Remove-Item $tmpZipPath -Force
+    }
+}
 
 Write-Host ""
 Write-Host "Done." -ForegroundColor Green

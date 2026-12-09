@@ -67,8 +67,12 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ================================================================================
 3. .NET 10 runtime and Windows Desktop runtime (WPF), 10.0.12
-   Glystrata is published as a self-contained executable, so these runtimes
-   are bundled inside Glystrata.exe.
+   Glystrata is released in two variants. The self-contained build
+   (Glystrata-v<version>-win-x64.zip) bundles these runtimes (10.0.12)
+   inside Glystrata.exe. The framework-dependent build
+   (Glystrata-v<version>-win-x64-fdd.zip) does NOT include them: the user
+   installs the .NET 10 Desktop Runtime (x64) separately, and that runtime
+   is then governed by Microsoft's own license terms.
    Source:  https://github.com/dotnet/runtime, https://github.com/dotnet/wpf
    License: MIT
    Components bundled within the .NET runtime carry their own notices, listed

@@ -17,8 +17,39 @@ public sealed record SnapshotInfo(
     FileFingerprint? SourceFingerprint,
     string Note = "");
 
+public enum SnapshotSidecarProblem
+{
+    /// <summary>Not valid JSON, or no <c>snapshots</c> array: a sidecar that will not open. Deleting it is still allowed.</summary>
+    Corrupt,
+    /// <summary>Another kind of file under the sidecar's name, such as an exported settings file (it has <c>kind</c>).</summary>
+    NotSnapshotSidecar,
+    /// <summary>Written by a newer Glystrata (<c>schemaVersion</c> above what this build knows).</summary>
+    TooNew
+}
+
+/// <summary>The file beside a document where its snapshot history belongs is not one this build may
+/// read or change. The file is left untouched. An <see cref="IOException"/>, so every caller that
+/// already reports a snapshot file it cannot read reports this one too.</summary>
+public sealed class SnapshotSidecarException : IOException
+{
+    public SnapshotSidecarException(SnapshotSidecarProblem problem, Exception? innerException = null)
+        : base(problem switch
+        {
+            SnapshotSidecarProblem.NotSnapshotSidecar => "同名的 .gss 檔案不是快照檔，沒有變更它。",
+            SnapshotSidecarProblem.TooNew => "快照檔是較新版本的 Glystrata 建立的，這個版本無法安全修改它。",
+            _ => "快照檔案格式損壞。"
+        }, innerException)
+    {
+        Problem = problem;
+    }
+
+    public SnapshotSidecarProblem Problem { get; }
+}
+
 internal sealed class SnapshotSidecar
 {
+    public const int SupportedSchemaVersion = 1;
+
     public int SchemaVersion { get; set; } = 1;
     public string SourcePath { get; set; } = string.Empty;
     public List<SnapshotEntry> Snapshots { get; set; } = new();
