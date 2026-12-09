@@ -382,6 +382,34 @@ import Testing
         #expect(try readText(root.file("damaged.md.gss")) == "{ not json")
     }
 
+    @Test func kindAndVersionAreFoundWhateverTheirCase() async throws {
+        let root = try TemporaryDirectory()
+        let newerPath = try root.write("x", to: "newer.md")
+        try root.write("{ \"SchemaVersion\": 2, \"snapshots\": [] }", to: "newer.md.gss")
+        let settingsPath = try root.write("x", to: "settings.md")
+        try root.write("{ \"Kind\": \"glystrata-settings\", \"snapshots\": [] }", to: "settings.md.gss")
+        let snapshots = SnapshotService()
+
+        await #expect(throws: GlystrataError.snapshotSidecarTooNew) { try await snapshots.deleteAll(newerPath) }
+        await #expect(throws: GlystrataError.notSnapshotSidecar) { try await snapshots.deleteAll(settingsPath) }
+        #expect(FileManager.default.fileExists(atPath: root.file("newer.md.gss")))
+        #expect(FileManager.default.fileExists(atPath: root.file("settings.md.gss")))
+    }
+
+    @Test func anUnreadableSidecarIsNeitherMovedNorHidden() throws {
+        let root = try TemporaryDirectory()
+        let path = try root.write("x", to: "locked.md")
+        let sidecar = try root.write("{}", to: "locked.md.gss")
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: sidecar)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: sidecar) }
+
+        SnapshotSidecarStore.applyVisibility(path, hidden: true)
+        SnapshotSidecarStore.renameSidecar(from: path, to: root.file("renamed.md"))
+        #expect(FileManager.default.fileExists(atPath: sidecar))
+        #expect(!FileManager.default.fileExists(atPath: root.file("renamed.md.gss")))
+        #expect(!isHidden(sidecar))
+    }
+
     @Test func aDamagedSidecarCanStillBeDeleted() async throws {
         let root = try TemporaryDirectory()
         let path = try root.write("x", to: "damaged.md")

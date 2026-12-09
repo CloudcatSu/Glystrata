@@ -108,7 +108,7 @@ public actor SnapshotSidecarStore {
     public static func applyVisibility(_ sourcePath: String, hidden: Bool) {
         var url = URL(fileURLWithPath: sidecarPath(for: sourcePath))
         guard let isHidden = try? url.resourceValues(forKeys: [.isHiddenKey]).isHidden, isHidden != hidden,
-              !isSomethingElse(url.path) else {
+              !mustBeLeftAlone(url.path) else {
             return
         }
 
@@ -120,7 +120,7 @@ public actor SnapshotSidecarStore {
     /// Moves a document's sidecar (current name and, if still unmigrated, any older naming) to follow a rename on disk.
     public static func renameSidecar(from oldSourcePath: String, to newSourcePath: String) {
         let oldSidecar = sidecarPath(for: oldSourcePath)
-        if !isSomethingElse(oldSidecar) {
+        if !mustBeLeftAlone(oldSidecar) {
             moveIfExists(from: oldSidecar, to: sidecarPath(for: newSourcePath))
         }
         for (oldPath, newPath) in zip(legacyPaths(for: oldSourcePath), legacyPaths(for: newSourcePath)) {
@@ -128,11 +128,12 @@ public actor SnapshotSidecarStore {
         }
     }
 
-    /// True when the file at a sidecar's name is in fact another kind of file, such as an exported
-    /// settings file, which must not be hidden, moved or rewritten as if it were the history.
-    private static func isSomethingElse(_ path: String) -> Bool {
+    /// True when the file at a sidecar's name must not be hidden or moved as if it were the
+    /// history: another kind of file, such as an exported settings file, or one that cannot be
+    /// read to tell what it is.
+    private static func mustBeLeftAlone(_ path: String) -> Bool {
         guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else {
-            return false
+            return true
         }
         do {
             _ = try SnapshotSidecar.decode(data)

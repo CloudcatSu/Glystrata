@@ -79,7 +79,12 @@ public enum MarkdownTypingAssistant {
         }
 
         let marker = group(2) ?? ""
-        let nextMarker = Int(marker.dropLast()).map { "\($0 + 1)\(marker.suffix(1))" } ?? marker
+        let number = Int(marker.dropLast())
+        // The next number would be ten digits, which CommonMark no longer reads as a list item.
+        if let number, number >= 999_999_999 {
+            return nil
+        }
+        let nextMarker = number.map { "\($0 + 1)\(marker.suffix(1))" } ?? marker
         let continuation = "\(group(1) ?? "")\(nextMarker)\(group(3) == nil ? "" : " [ ]") "
 
         // Whatever indentation the new line already carries is replaced, not added to; otherwise

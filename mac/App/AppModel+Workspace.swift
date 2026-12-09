@@ -437,6 +437,10 @@ extension AppModel {
         case .keepLocal:
             document.acceptDiskVersion(current)
             pendingExternalChanges[id] = nil
+            // Auto-save may have been held back by this question; edits waiting on it go out now.
+            if document.isModified {
+                scheduleAutoSave(document)
+            }
         case .undecided:
             break
         }

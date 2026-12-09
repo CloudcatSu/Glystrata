@@ -69,10 +69,14 @@ struct SnapshotSidecar: Codable {
               let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             throw GlystrataError.corruptSnapshotSidecar
         }
-        if object["kind"] != nil {
+        // Field names in any case, as the Windows build reads them.
+        func field(_ name: String) -> Any? {
+            object.first { $0.key.caseInsensitiveCompare(name) == .orderedSame }?.value
+        }
+        if field("kind") != nil {
             throw GlystrataError.notSnapshotSidecar
         }
-        if let version = object["schemaVersion"] as? NSNumber, version.intValue > supportedSchemaVersion {
+        if let version = field("schemaVersion") as? NSNumber, version.intValue > supportedSchemaVersion {
             throw GlystrataError.snapshotSidecarTooNew
         }
         let decoder = CoreJSON.makeDecoder()

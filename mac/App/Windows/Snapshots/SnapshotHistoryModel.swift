@@ -16,8 +16,14 @@ final class SnapshotHistoryModel {
     var drafts: [UUID: String] = [:]
     /// False until the first read finishes, so the list does not flash "no snapshots" while loading.
     private(set) var isLoaded = false
-    /// A failed read leaves the list empty and every button off, as in the Windows build.
+    /// A failed read leaves the list empty and every button off, as in the Windows build, except
+    /// Delete All for a damaged history.
     private(set) var loadFailed = false
+    private var loadError: (any Error)?
+
+    var canDeleteAll: Bool {
+        SnapshotPresentation.canDeleteAll(snapshotCount: snapshots.count, loadError: loadError)
+    }
 
     @ObservationIgnored private unowned let app: AppModel
 
@@ -40,9 +46,11 @@ final class SnapshotHistoryModel {
 
         do {
             snapshots = try await app.snapshots.list(path)
+            loadError = nil
             loadFailed = false
         } catch {
             snapshots = []
+            loadError = error
             loadFailed = true
             app.showError(app.localization.get("snapshot.title"), detail: app.describe(error))
         }
