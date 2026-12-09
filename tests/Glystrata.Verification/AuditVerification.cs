@@ -35,6 +35,7 @@ internal static class AuditVerification
         VerificationAssert.Equal("local edit", document.Text, "外部衝突時緩衝區應維持原樣。");
         VerificationAssert.True(document.IsModified, "外部衝突時文件仍應標示未儲存。");
         VerificationAssert.True(document.LastError is null, "外部衝突不算存檔失敗，不應留下錯誤訊息。");
+        VerificationAssert.True(!manager.IsSaving(document), "存檔回報衝突後不應再標成存檔中。");
 
         // "Keep local" for version A, but the disk moves on to version B before the save.
         document.AcceptDiskVersion(FileFingerprint.Read(path));
@@ -120,6 +121,7 @@ internal static class AuditVerification
         var closingView = manager.OpenView(closingSource, paneId);
         closingView.Document.TextDocument.Text = new string('x', 64 * 1024 * 1024);
         var closingDocument = closingView.Document;
+        VerificationAssert.True(!manager.IsSaving(closingDocument), "尚未存檔時不應標成存檔中。");
         var saving = manager.SaveAsAsync(closingDocument, closingTarget);
         if (saving.IsCompleted)
         {
@@ -127,8 +129,11 @@ internal static class AuditVerification
         }
         else
         {
+            // The external-change check skips a document while this is true (the path is half switched).
+            VerificationAssert.True(manager.IsSaving(closingDocument), "另存新檔寫入期間應標成存檔中。");
             manager.CloseView(closingView.ViewId);
             VerificationAssert.True(Wait(saving).Success, "途中關閉分頁，已開始的另存新檔仍應寫完。");
+            VerificationAssert.True(!manager.IsSaving(closingDocument), "另存新檔完成後不應再標成存檔中。");
             VerificationAssert.True(manager.FindDocument(closingTarget) is null, "已關閉的文件不可被登記回新路徑。");
             VerificationAssert.True(manager.FindDocument(closingSource) is null, "已關閉的文件不可留在舊路徑。");
             var reopened = manager.OpenView(closingTarget, paneId);

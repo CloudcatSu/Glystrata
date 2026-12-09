@@ -2657,9 +2657,43 @@ public partial class MainWindow : Window
         _snapshotTimer.Tick -= SnapshotTimer_Tick;
         _snapshotTimer.Tick += SnapshotTimer_Tick;
         _snapshotTimer.Start();
+
+        // The file watcher reports most changes at once, but it can miss some (network shares, a full
+        // buffer, a watcher that failed to start); this sweep, and one when the app comes back to the
+        // front, catch the rest.
+        if (_externalSweepTimer is null)
+        {
+            _externalSweepTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+            _externalSweepTimer.Tick += (_, _) => CheckAllExternalChanges();
+            System.Windows.Application.Current.Activated += (_, _) => CheckAllExternalChanges();
+        }
+        _externalSweepTimer.Start();
     }
 
     private DispatcherTimer? _snapshotTimer;
+    private DispatcherTimer? _externalSweepTimer;
+
+    private void CheckAllExternalChanges()
+    {
+        // Never on top of another question: a modal dialog (an external-change prompt, a save dialog)
+        // keeps the dispatcher running, and so this timer.
+        if (_isClosing || _externalPromptsOpen.Count > 0 || ComponentDispatcher.IsThreadModal)
+        {
+            return;
+        }
+
+        foreach (var document in _documents.Views.Select(view => view.Document).Distinct().ToArray())
+        {
+            if (_isClosing || _externalPromptsOpen.Count > 0 || ComponentDispatcher.IsThreadModal)
+            {
+                return;
+            }
+            if (document.FilePath is not null)
+            {
+                CheckExternalChange(document);
+            }
+        }
+    }
 
     private async void SnapshotTimer_Tick(object? sender, EventArgs e)
     {
@@ -2889,6 +2923,13 @@ public partial class MainWindow : Window
     /// </summary>
     private bool CheckExternalChange(DocumentSession document, bool askingAgain = false)
     {
+        if (_documents.IsSaving(document))
+        {
+            // Our own write (or a Save As switching the path) is under way: what is on disk now (a
+            // half-switched path, a file not yet replaced) says nothing about other programs. The
+            // save checks the file itself right before writing.
+            return !_pendingExternalChanges.Contains(document.SessionId);
+        }
         // Runs after the watcher's debounce, so a program that saves by deleting and recreating the
         // file has put it back by now. A file that is still gone is reported in the status bar only.
         if (document.FilePath is { } watchedPath &&
@@ -3548,6 +3589,7 @@ public partial class MainWindow : Window
         {
             timer.Stop();
         }
+        _externalSweepTimer?.Stop();
         foreach (var watcher in _watchers.Values)
         {
             watcher.Dispose();

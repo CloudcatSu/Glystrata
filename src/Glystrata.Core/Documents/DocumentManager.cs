@@ -8,6 +8,9 @@ public sealed class DocumentManager : IDisposable
     // Save As targets being written right now (canonical path → document), so two documents cannot
     // both be moved onto the same file while the first write is still under way.
     private readonly Dictionary<string, Guid> _saveAsTargets = new(StringComparer.OrdinalIgnoreCase);
+    // Saves under way per document (a save and a Save As can overlap), so the external-change check
+    // can tell the app's own write, or a path that is being switched, from another program's change.
+    private readonly Dictionary<Guid, int> _savesInFlight = new();
     private readonly FileCodec _codec;
     private readonly FilePersistenceService _persistence;
     private bool _disposed;
@@ -111,8 +114,52 @@ public sealed class DocumentManager : IDisposable
     /// program has changed it since, unless the user agreed to replace that exact version
     /// (<see cref="SaveResult.ExternalConflict"/>). A file that is gone is written back as usual.
     /// </summary>
-    public Task<SaveResult> SaveAsync(DocumentSession document, CancellationToken cancellationToken = default) =>
-        SaveCoreAsync(document, checkDisk: true, cancellationToken);
+    public async Task<SaveResult> SaveAsync(DocumentSession document, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        BeginSave(document);
+        try
+        {
+            return await SaveCoreAsync(document, checkDisk: true, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            EndSave(document);
+        }
+    }
+
+    /// <summary>Whether a save or Save As of <paramref name="document"/> has started and not finished.</summary>
+    public bool IsSaving(DocumentSession document)
+    {
+        lock (_savesInFlight)
+        {
+            return _savesInFlight.ContainsKey(document.SessionId);
+        }
+    }
+
+    private void BeginSave(DocumentSession document)
+    {
+        lock (_savesInFlight)
+        {
+            _savesInFlight[document.SessionId] = _savesInFlight.GetValueOrDefault(document.SessionId) + 1;
+        }
+    }
+
+    private void EndSave(DocumentSession document)
+    {
+        lock (_savesInFlight)
+        {
+            var count = _savesInFlight.GetValueOrDefault(document.SessionId);
+            if (count > 1)
+            {
+                _savesInFlight[document.SessionId] = count - 1;
+            }
+            else
+            {
+                _savesInFlight.Remove(document.SessionId);
+            }
+        }
+    }
 
     private async Task<SaveResult> SaveCoreAsync(DocumentSession document, bool checkDisk, CancellationToken cancellationToken)
     {
@@ -175,12 +222,14 @@ public sealed class DocumentManager : IDisposable
             _saveAsTargets[targetKey] = document.SessionId;
         }
 
+        BeginSave(document);
         try
         {
             return await SaveAsCoreAsync(document, path, targetKey, cancellationToken);
         }
         finally
         {
+            EndSave(document);
             lock (_saveAsTargets)
             {
                 _saveAsTargets.Remove(targetKey);
