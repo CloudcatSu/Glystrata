@@ -129,6 +129,158 @@ import Testing
         #expect(written == "draft")
     }
 
+    /// Rewrites a file as another program would, making sure the size changes so the fingerprint
+    /// differs even within one tick of the clock.
+    private func changeOnDisk(_ path: String, to text: String) throws {
+        try Data(text.utf8).write(to: URL(fileURLWithPath: path))
+    }
+
+    @Test func saveDoesNotReplaceAVersionWrittenByAnotherProgram() async throws {
+        let root = try TemporaryDirectory()
+        let path = try root.write("original", to: "conflict.md")
+        let manager = DocumentManager()
+        let document = try manager.open(path)
+        document.updateText("mine")
+        try changeOnDisk(path, to: "theirs, longer")
+
+        let refused = await manager.save(document)
+        #expect(!refused.success)
+        #expect(refused.isExternalConflict)
+        #expect(try readText(path) == "theirs, longer")
+        #expect(document.isModified)
+        #expect(document.lastError == nil)
+
+        // "Keep local" for exactly that version lets the save through.
+        document.acceptDiskVersion(try FileFingerprint.read(path: path))
+        let saved = await manager.save(document)
+        #expect(saved.success)
+        #expect(try readText(path) == "mine")
+        #expect(document.acceptedDiskFingerprint == nil)
+    }
+
+    @Test func agreeingToReplaceOneVersionDoesNotCoverTheNextOne() async throws {
+        let root = try TemporaryDirectory()
+        let path = try root.write("original", to: "twice.md")
+        let manager = DocumentManager()
+        let document = try manager.open(path)
+        document.updateText("mine")
+        try changeOnDisk(path, to: "theirs")
+        document.acceptDiskVersion(try FileFingerprint.read(path: path))
+        try changeOnDisk(path, to: "theirs again, longer")
+
+        let refused = await manager.save(document)
+        #expect(refused.isExternalConflict)
+        #expect(try readText(path) == "theirs again, longer")
+    }
+
+    @Test func reloadingClearsAnEarlierAgreementToReplace() throws {
+        let document = DocumentSession(filePath: "/tmp/reload.md", text: "a", encoding: .utf8, lineEnding: .lf)
+        let theirs = FileFingerprint(length: 9, lastWriteTimeUtc: Date())
+        document.acceptDiskVersion(theirs)
+        #expect(document.mayOverwrite(theirs))
+        document.applyLoadedContent("b", encoding: .utf8, lineEnding: .lf, fingerprint: FileFingerprint(length: 1, lastWriteTimeUtc: Date()))
+        #expect(!document.mayOverwrite(theirs))
+    }
+
+    @Test func savingAFileThatWasDeletedPutsItBack() async throws {
+        let root = try TemporaryDirectory()
+        let path = try root.write("original", to: "deleted.md")
+        let manager = DocumentManager()
+        let document = try manager.open(path)
+        try FileManager.default.removeItem(atPath: path)
+        document.updateText("restored")
+
+        let saved = await manager.save(document)
+        #expect(saved.success)
+        #expect(try readText(path) == "restored")
+    }
+
+    @Test func saveAsOntoAFileOpenInAnotherTabIsRefused() async throws {
+        let root = try TemporaryDirectory()
+        let target = try root.write("open elsewhere", to: "target.md")
+        let source = try root.write("source", to: "source.md")
+        let manager = DocumentManager()
+        let targetDocument = try manager.openView(target, paneID: UUID()).document
+        let sourceView = try manager.openView(source, paneID: UUID())
+        sourceView.document.updateText("would overwrite")
+
+        let refused = await manager.saveAs(sourceView.document, to: root.file("TARGET.md"))
+        #expect(!refused.success)
+        #expect(refused.error == .saveTargetOpenElsewhere)
+        #expect(try readText(target) == "open elsewhere")
+        #expect(sourceView.document.filePath == PathUtilities.fullPath(source))
+        #expect(manager.findDocument(target) === targetDocument)
+
+        // Saving a document as its own path is still a plain overwrite of itself.
+        let own = await manager.saveAs(sourceView.document, to: source)
+        #expect(own.success)
+    }
+
+    @Test func twoSaveAsOntoTheSameNewFileCannotBothWin() async throws {
+        let root = try TemporaryDirectory()
+        let manager = DocumentManager()
+        let first = manager.createUntitled(paneID: UUID()).document
+        let second = manager.createUntitled(paneID: UUID()).document
+        first.updateText("first")
+        second.updateText("second")
+        let target = root.file("same.md")
+
+        async let a = manager.saveAs(first, to: target)
+        async let b = manager.saveAs(second, to: target)
+        let results = await [a, b]
+
+        #expect(results.filter(\.success).count == 1)
+        let winner = results[0].success ? first : second
+        #expect(manager.findDocument(target) === winner)
+        #expect(try readText(target) == winner.text)
+    }
+
+    @Test func closingATabOnlyForgetsThePathItStillOwns() async throws {
+        let root = try TemporaryDirectory()
+        let path = try root.write("x", to: "owned.md")
+        let manager = DocumentManager()
+        let view = try manager.openView(path, paneID: UUID())
+        // The document moves away; another one opens at the old path.
+        #expect(await manager.saveAs(view.document, to: root.file("moved.md")).success)
+        let newcomer = try manager.openView(path, paneID: UUID()).document
+
+        manager.closeView(view.viewID)
+        #expect(manager.findDocument(path) === newcomer)
+        #expect(manager.findDocument(root.file("moved.md")) == nil)
+    }
+
+    @Test func pathKeysFoldCaseOnlyWhereTheVolumeDoes() throws {
+        let root = try TemporaryDirectory()
+        let lower = root.file("case.md")
+        let upper = root.file("CASE.md")
+        let sameFile = PathUtilities.canonicalKey(lower) == PathUtilities.canonicalKey(upper)
+        #expect(sameFile == !PathUtilities.isCaseSensitiveVolume(root.path))
+    }
+
+    /// Needs a folder on a case-sensitive volume, which a normal Mac does not have; set
+    /// GLYSTRATA_CASE_SENSITIVE_DIR to one (e.g. a mounted case-sensitive APFS disk image) to run it.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["GLYSTRATA_CASE_SENSITIVE_DIR"] != nil))
+    func filesDifferingOnlyInCaseStayApartOnACaseSensitiveVolume() throws {
+        let folder = try #require(ProcessInfo.processInfo.environment["GLYSTRATA_CASE_SENSITIVE_DIR"])
+        #expect(PathUtilities.isCaseSensitiveVolume(folder))
+        let name = "case-\(UUID().uuidString)"
+        let lower = (folder as NSString).appendingPathComponent("\(name).md")
+        let upper = (folder as NSString).appendingPathComponent("\(name.uppercased()).md")
+        try Data("lower".utf8).write(to: URL(fileURLWithPath: lower))
+        try Data("UPPER".utf8).write(to: URL(fileURLWithPath: upper))
+        defer {
+            try? FileManager.default.removeItem(atPath: lower)
+            try? FileManager.default.removeItem(atPath: upper)
+        }
+
+        let manager = DocumentManager()
+        let first = try manager.open(lower)
+        let second = try manager.open(upper)
+        #expect(first !== second)
+        #expect(first.text == "lower")
+        #expect(second.text == "UPPER")
+    }
+
     @Test func editsMadeWhileSavingStayModified() throws {
         let document = DocumentSession(filePath: "/tmp/typing.md", text: "one", encoding: .utf8, lineEnding: .lf)
         document.updateText("two")

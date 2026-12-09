@@ -279,6 +279,69 @@ import Testing
         #expect(try readText(root.file("broken.md.gss")) == "{ not json")
     }
 
+    @Test func exportedSettingsUnderTheSidecarNameAreLeftAlone() async throws {
+        let root = try TemporaryDirectory()
+        let path = try root.write("x", to: "doc.md")
+        let settings = String(decoding: try SettingsFile.export(AppSettings()), as: UTF8.self)
+        try root.write(settings, to: "doc.md.gss")
+        let snapshots = SnapshotService()
+
+        await #expect(throws: GlystrataError.notSnapshotSidecar) {
+            try await snapshots.list(path)
+        }
+        let document = try DocumentManager().open(path)
+        await #expect(throws: GlystrataError.notSnapshotSidecar) {
+            try await snapshots.create(for: document, maxSnapshots: 5)
+        }
+        await #expect(throws: GlystrataError.notSnapshotSidecar) {
+            try await snapshots.deleteAll(path)
+        }
+        SnapshotSidecarStore.applyVisibility(path, hidden: true)
+        SnapshotSidecarStore.renameSidecar(from: path, to: root.file("renamed.md"))
+
+        #expect(try readText(root.file("doc.md.gss")) == settings)
+        #expect(!isHidden(root.file("doc.md.gss")))
+    }
+
+    @Test func sidecarFromANewerVersionIsNotRewritten() async throws {
+        let root = try TemporaryDirectory()
+        let path = try root.write("x", to: "future.md")
+        let future = """
+            { "schemaVersion": 2, "sourcePath": "future.md", "snapshots": [] }
+            """
+        try root.write(future, to: "future.md.gss")
+        let document = try DocumentManager().open(path)
+        let snapshots = SnapshotService()
+
+        await #expect(throws: GlystrataError.snapshotSidecarTooNew) {
+            try await snapshots.create(for: document, maxSnapshots: 5)
+        }
+        await #expect(throws: GlystrataError.snapshotSidecarTooNew) {
+            try await snapshots.deleteAll(path)
+        }
+        #expect(try readText(root.file("future.md.gss")) == future)
+    }
+
+    @Test func jsonWithoutASnapshotListIsNotTakenForAnEmptyHistory() async throws {
+        let root = try TemporaryDirectory()
+        let path = try root.write("x", to: "other.md")
+        try root.write("{ \"something\": \"else\" }", to: "other.md.gss")
+        let document = try DocumentManager().open(path)
+
+        await #expect(throws: GlystrataError.corruptSnapshotSidecar) {
+            try await SnapshotService().create(for: document, maxSnapshots: 5)
+        }
+        #expect(try readText(root.file("other.md.gss")) == "{ \"something\": \"else\" }")
+    }
+
+    @Test func aDamagedSidecarCanStillBeDeleted() async throws {
+        let root = try TemporaryDirectory()
+        let path = try root.write("x", to: "damaged.md")
+        try root.write("{ not json", to: "damaged.md.gss")
+        try await SnapshotService().deleteAll(path)
+        #expect(!FileManager.default.fileExists(atPath: root.file("damaged.md.gss")))
+    }
+
     @Test func sidecarFollowsARename() async throws {
         let root = try TemporaryDirectory()
         let oldPath = try root.write("內容", to: "old.md")

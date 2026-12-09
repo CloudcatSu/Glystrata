@@ -36,6 +36,8 @@ public struct SnapshotInfo: Identifiable, Equatable, Sendable {
 /// The `.gss` file. Field names, enum numbers and date format are shared with the Windows build —
 /// a sidecar written on one platform has to open on the other.
 struct SnapshotSidecar: Codable {
+    static let supportedSchemaVersion = 1
+
     var schemaVersion = 1
     var sourcePath = ""
     var snapshots: [SnapshotEntry] = []
@@ -49,11 +51,33 @@ struct SnapshotSidecar: Codable {
         self.snapshots = snapshots
     }
 
+    /// `snapshots` is required: every sidecar any build has written has it (an emptied history
+    /// removes the file instead), and without it an unrelated JSON file would read as an empty
+    /// history and be overwritten by the next snapshot.
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try container.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
         sourcePath = try container.decodeIfPresent(String.self, forKey: .sourcePath) ?? ""
-        snapshots = try container.decodeIfPresent([SnapshotEntry].self, forKey: .snapshots) ?? []
+        snapshots = try container.decode([SnapshotEntry].self, forKey: .snapshots)
+    }
+
+    /// Reads a file found where a sidecar should be, telling a real sidecar apart from an exported
+    /// settings file (same `.gss` extension, marked by `kind`) and from a newer format.
+    static func decode(_ data: Data) throws -> SnapshotSidecar {
+        guard let object = (try? JSONSerialization.jsonObject(with: data, options: [.json5Allowed])) as? [String: Any] else {
+            throw GlystrataError.corruptSnapshotSidecar
+        }
+        if object["kind"] != nil {
+            throw GlystrataError.notSnapshotSidecar
+        }
+        if let version = object["schemaVersion"] as? NSNumber, version.intValue > supportedSchemaVersion {
+            throw GlystrataError.snapshotSidecarTooNew
+        }
+        do {
+            return try CoreJSON.makeDecoder().decode(SnapshotSidecar.self, from: data)
+        } catch {
+            throw GlystrataError.corruptSnapshotSidecar
+        }
     }
 
     func encode(to encoder: Encoder) throws {

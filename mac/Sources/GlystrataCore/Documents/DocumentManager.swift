@@ -10,6 +10,9 @@ public final class DocumentManager {
     // The newest save queued for each document. A save waits for the one before it, so overlapping
     // saves of the same file land in the order they were asked for.
     @ObservationIgnored private var saveTails: [UUID: Task<SaveResult, Never>] = [:]
+    // Save As targets being written right now, by document key, so two documents cannot both be
+    // moved onto the same file while the first write is still under way.
+    @ObservationIgnored private var saveAsTargets: [String: UUID] = [:]
     @ObservationIgnored private let codec: FileCodec
     @ObservationIgnored private let persistence: FilePersistenceService
 
@@ -88,7 +91,10 @@ public final class DocumentManager {
         }
 
         if !viewsByID.values.contains(where: { $0.document === view.document }) {
-            documentsByKey.removeValue(forKey: view.document.documentKey)
+            // Only if the key still points at this document: another one may own the path by now.
+            if documentsByKey[view.document.documentKey] === view.document {
+                documentsByKey.removeValue(forKey: view.document.documentKey)
+            }
             saveTails.removeValue(forKey: view.document.sessionID)
         }
     }
@@ -101,8 +107,24 @@ public final class DocumentManager {
         return await enqueueSave(document, to: nil)
     }
 
+    /// Refused, without writing, when another open document already has `path`: the two buffers
+    /// would then take turns overwriting the same file.
     public func saveAs(_ document: DocumentSession, to path: String) async -> SaveResult {
-        await enqueueSave(document, to: path)
+        if isOwnedByAnotherDocument(path, document) {
+            return .failed(.saveTargetOpenElsewhere)
+        }
+        return await enqueueSave(document, to: path)
+    }
+
+    private func isOwnedByAnotherDocument(_ path: String, _ document: DocumentSession) -> Bool {
+        let key = PathUtilities.canonicalKey(path)
+        if let owner = documentsByKey[key], owner !== document {
+            return true
+        }
+        if let writer = saveAsTargets[key], writer != document.sessionID {
+            return true
+        }
+        return false
     }
 
     /// Repoints a document at a path whose file was already moved on disk (e.g. a rename), without re-saving its content.
@@ -124,12 +146,34 @@ public final class DocumentManager {
 
     /// `newPath` is nil for a plain save. For Save As the document only moves to the new path once
     /// the write has succeeded, so a failed Save As leaves it exactly where it was.
+    ///
+    /// A plain save looks at the file once more right before writing and writes nothing if another
+    /// program has changed it since, unless the user agreed to replace that exact version. Save As
+    /// skips that check: the save panel has already asked whether to replace the file there.
     private func enqueueSave(_ document: DocumentSession, to newPath: String?) async -> SaveResult {
         let previous = saveTails[document.sessionID]
         let task = Task { @MainActor () -> SaveResult in
             _ = await previous?.value
             guard let path = newPath ?? document.filePath else {
                 return .failed("未命名文件必須先另存新檔。")
+            }
+
+            if newPath == nil, let onDisk = try? FileFingerprint.read(path: path), !document.mayOverwrite(onDisk) {
+                return .externalConflict
+            }
+            var targetKey: String?
+            if newPath != nil {
+                if isOwnedByAnotherDocument(path, document) {
+                    return .failed(.saveTargetOpenElsewhere)
+                }
+                let key = PathUtilities.canonicalKey(path)
+                saveAsTargets[key] = document.sessionID
+                targetKey = key
+            }
+            defer {
+                if let targetKey, saveAsTargets[targetKey] == document.sessionID {
+                    saveAsTargets.removeValue(forKey: targetKey)
+                }
             }
 
             let text = document.text

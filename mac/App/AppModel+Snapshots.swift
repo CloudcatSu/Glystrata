@@ -72,7 +72,8 @@ extension AppModel {
                 documents.closeView(newView.viewID)
                 textStores.discard(document.sessionID)
                 detach(document)
-                showError(localization.get("error.save"), detail: result.errorMessage ?? localization.get("error.save"))
+                let detail = message(for: result)
+                showError(localization.get("error.save"), detail: detail.isEmpty ? localization.get("error.save") : detail)
                 return
             }
 
@@ -122,7 +123,7 @@ extension AppModel {
             let decoded = try FileCodec().read(path: path)
             showDiff(old: document.text, new: decoded.text, date: Date())
         } catch {
-            showError(localization.get("error.open"), detail: error.localizedDescription)
+            showError(localization.get("error.open"), detail: describe(error))
         }
     }
 

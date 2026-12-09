@@ -305,6 +305,8 @@ struct StatusBarView: View {
         let state: String
         if model.missingFiles.contains(document.sessionID) {
             state = model.localization.get("status.fileMissing")
+        } else if model.pendingExternalChanges[document.sessionID] != nil {
+            state = model.localization.get("status.externalPending")
         } else if document.isModified {
             state = model.localization.get("status.modified")
         } else {

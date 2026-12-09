@@ -44,7 +44,7 @@ final class SnapshotHistoryModel {
         } catch {
             snapshots = []
             loadFailed = true
-            app.showError(app.localization.get("snapshot.title"), detail: error.localizedDescription)
+            app.showError(app.localization.get("snapshot.title"), detail: app.describe(error))
         }
         drafts = [:]
         selectedID = snapshots.first?.id
@@ -71,7 +71,7 @@ final class SnapshotHistoryModel {
                 snapshots[index].note = note
             }
         } catch {
-            app.showError(app.localization.get("snapshot.title"), detail: error.localizedDescription)
+            app.showError(app.localization.get("snapshot.title"), detail: app.describe(error))
         }
     }
 
@@ -91,7 +91,7 @@ final class SnapshotHistoryModel {
             }
             await refresh()
         } catch {
-            app.showError(title, detail: error.localizedDescription)
+            app.showError(title, detail: app.describe(error))
         }
     }
 
@@ -143,7 +143,7 @@ final class SnapshotHistoryModel {
             try await app.snapshots.delete(path, snapshotID: snapshot.id)
             await refresh()
         } catch {
-            app.showError(localization.get("snapshot.title"), detail: error.localizedDescription)
+            app.showError(localization.get("snapshot.title"), detail: app.describe(error))
         }
     }
 
@@ -164,7 +164,7 @@ final class SnapshotHistoryModel {
             try await app.snapshots.deleteAll(path)
             await refresh()
         } catch {
-            app.showError(localization.get("snapshot.title"), detail: error.localizedDescription)
+            app.showError(localization.get("snapshot.title"), detail: app.describe(error))
         }
     }
 }

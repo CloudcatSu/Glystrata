@@ -28,12 +28,20 @@ import Testing
         ("- [x] done\n", "- [x] done\n- [ ] "),
         ("  - nested\n", "  - nested\n  - "),
         ("\t3. tabbed\n", "\t3. tabbed\n\t4. "),
-        ("intro\n- 中文項目\n", "intro\n- 中文項目\n- ")
+        ("intro\n- 中文項目\n", "intro\n- 中文項目\n- "),
+        ("999999999. last\n", "999999999. last\n1000000000. ")
     ])
     func listsContinue(_ input: String, _ expected: String) throws {
         let result = try #require(continued(input))
         #expect(result.text == expected)
         #expect(result.caret == (expected as NSString).length)
+    }
+
+    // CommonMark stops at nine digits, so a longer number is ordinary text, not a list to continue;
+    // Int.max used to crash on the increment.
+    @Test(arguments: ["1234567890. long\n", "9223372036854775807. max\n", "99999999999999999999. huge\n"])
+    func overlongNumbersAreNotLists(_ input: String) {
+        #expect(continued(input) == nil)
     }
 
     @Test func indentationAlreadyOnTheNewLineIsReplacedNotDoubled() throws {

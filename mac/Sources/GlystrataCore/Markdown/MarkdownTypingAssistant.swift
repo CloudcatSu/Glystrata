@@ -30,8 +30,10 @@ public struct SymbolReplacement: Equatable, Sendable {
 /// lists and checkboxes continue on Return, and a few typed sequences become arrows, an ellipsis
 /// or an em dash.
 public enum MarkdownTypingAssistant {
+    // CommonMark caps an ordered marker at nine digits; a longer run is plain text, and the cap
+    // also keeps the next number well inside Int.
     private static let listMarker = try! NSRegularExpression(
-        pattern: #"^([ \t]*)([-*+]|\d+[.)])(\s\[[ xX]\])?(\s.*)?$"#)
+        pattern: #"^([ \t]*)([-*+]|\d{1,9}[.)])(\s\[[ xX]\])?(\s.*)?$"#)
 
     private static let symbols: [(trigger: String, replacement: String)] = [
         ("<->", "↔"),
