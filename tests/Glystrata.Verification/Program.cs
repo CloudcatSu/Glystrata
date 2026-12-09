@@ -25,7 +25,10 @@ internal static class Program
             GroupVerification.Run(root);
             PersistenceVerification.Run(root);
             MarkdownVerification.Run(root);
+            ReparsePointVerification.Run(root);
+            await InstancePipeVerification.RunAsync();
             await SnapshotVerification.RunAsync(root);
+            AuditVerification.Run(root);
             DiffVerification.Run();
             TextMetricsVerification.Run();
             MarkdownFormattingVerification.Run();
@@ -380,6 +383,9 @@ internal static class MarkdownTypingAssistantVerification
         VerificationAssert.Equal("  - a\n  - b", PressEnter("  - a|b"), "在項目中間按 Enter，後半段應成為同層新項目的內容。");
         VerificationAssert.Equal("  plain\n  ", PressEnter("  plain"), "非清單的縮排行只沿用縮排，不應加上項目符號。");
         VerificationAssert.Equal("1) a\n2) ", PressEnter("1) a"), "以右括號編號的清單應延續同樣的寫法。");
+        VerificationAssert.Equal("999999999. a\n1000000000. ", PressEnter("999999999. a"), "9 位數的編號仍是清單，應接續編號。");
+        VerificationAssert.Equal("1234567890. a\n", PressEnter("1234567890. a"), "10 位數以上不算清單，按 Enter 不接續。");
+        VerificationAssert.Equal("2147483647. a\n", PressEnter("2147483647. a"), "int 上限的編號不算清單，不可溢位成負數。");
 
         VerificationAssert.Equal("a→", TypeText("a->", replaceSymbols: null), "Markdown 文件應把 -> 換成箭頭。");
         VerificationAssert.Equal("a->", TypeText("a->", replaceSymbols: () => false), "關閉符號替換時（YAML）應保留原樣。");

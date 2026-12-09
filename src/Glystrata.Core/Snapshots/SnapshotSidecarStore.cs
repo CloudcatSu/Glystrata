@@ -8,7 +8,7 @@ namespace Glystrata.Core.Snapshots;
 public sealed class SnapshotSidecarStore
 {
     private readonly AtomicFileWriter _writer;
-    private readonly JsonSerializerOptions _options = new()
+    private static readonly JsonSerializerOptions _options = new()
     {
         WriteIndented = true,
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -200,6 +200,12 @@ public sealed class SnapshotSidecarStore
         IEnumerable<SnapshotInfo> snapshots,
         CancellationToken cancellationToken)
     {
+        // Never replace a file under the sidecar's name that is not a history this build understands.
+        if (Inspect(GetSidecarPath(fullPath)) is { } problem)
+        {
+            throw new SnapshotSidecarException(problem);
+        }
+
         var sidecar = new SnapshotSidecar
         {
             SourcePath = fullPath,
@@ -225,7 +231,7 @@ public sealed class SnapshotSidecarStore
 
             var attributes = File.GetAttributes(sidecarPath);
             var isHidden = attributes.HasFlag(FileAttributes.Hidden);
-            if (isHidden == hidden)
+            if (isHidden == hidden || IsSomethingElse(sidecarPath))
             {
                 return;
             }
@@ -240,7 +246,11 @@ public sealed class SnapshotSidecarStore
     /// <summary>Moves a document's sidecar (current name and, if still unmigrated, any older naming) to follow a rename on disk.</summary>
     public static void RenameSidecar(string oldSourcePath, string newSourcePath)
     {
-        MoveIfExists(GetSidecarPath(oldSourcePath), GetSidecarPath(newSourcePath));
+        var oldSidecar = GetSidecarPath(oldSourcePath);
+        if (!IsSomethingElse(oldSidecar))
+        {
+            MoveIfExists(oldSidecar, GetSidecarPath(newSourcePath));
+        }
         MoveIfExists(GetPreviousSidecarPath(oldSourcePath), GetPreviousSidecarPath(newSourcePath));
         MoveIfExists(GetDottedSidecarPath(oldSourcePath), GetDottedSidecarPath(newSourcePath));
         MoveIfExists(GetLegacySidecarPath(oldSourcePath), GetLegacySidecarPath(newSourcePath));
@@ -278,14 +288,23 @@ public sealed class SnapshotSidecarStore
         }
     }
 
-    private void DeleteAllCore(string sourcePath)
+    /// <summary>A file that turns out to be a settings export or a newer format is left alone, and so is
+    /// everything else (nothing is deleted). A damaged sidecar may still go: deleting it is the way out
+    /// of a history that will not open.</summary>
+    private static void DeleteAllCore(string sourcePath)
     {
-        foreach (var path in new[] { GetSidecarPath(sourcePath) }.Concat(LegacyPaths(sourcePath)))
+        var paths = new[] { GetSidecarPath(sourcePath) }.Concat(LegacyPaths(sourcePath)).Where(File.Exists).ToArray();
+        foreach (var path in paths)
         {
-            if (File.Exists(path))
+            if (Inspect(path) is { } problem && problem != SnapshotSidecarProblem.Corrupt)
             {
-                File.Delete(path);
+                throw new SnapshotSidecarException(problem);
             }
+        }
+
+        foreach (var path in paths)
+        {
+            File.Delete(path);
         }
     }
 
@@ -307,17 +326,92 @@ public sealed class SnapshotSidecarStore
             return new SnapshotSidecar { SourcePath = Path.GetFullPath(sourcePath) };
         }
 
+        var sidecar = Parse(await File.ReadAllTextAsync(readPath, cancellationToken));
         ApplyVisibility(sourcePath, HideSidecarFiles);
+        return sidecar;
+    }
 
+    /// <summary>
+    /// Reads a file found where a sidecar should be, telling a real sidecar apart from an exported
+    /// settings file (same <c>.gss</c> extension, marked by <c>kind</c>) and from a newer format.
+    /// <c>snapshots</c> is required: every sidecar any build has written has it (an emptied history
+    /// removes the file instead), and without it an unrelated JSON file would read as an empty history
+    /// and be overwritten by the next snapshot.
+    /// </summary>
+    /// <exception cref="SnapshotSidecarException">The file is not a sidecar this build may use.</exception>
+    internal static SnapshotSidecar Parse(string json)
+    {
         try
         {
-            var json = await File.ReadAllTextAsync(readPath, cancellationToken);
+            using (var document = JsonDocument.Parse(json))
+            {
+                var root = document.RootElement;
+                if (root.ValueKind != JsonValueKind.Object)
+                {
+                    throw new SnapshotSidecarException(SnapshotSidecarProblem.Corrupt);
+                }
+
+                JsonElement? snapshots = null;
+                foreach (var property in root.EnumerateObject())
+                {
+                    if (property.NameEquals("kind"))
+                    {
+                        throw new SnapshotSidecarException(SnapshotSidecarProblem.NotSnapshotSidecar);
+                    }
+                    if (property.Name.Equals("schemaVersion", StringComparison.OrdinalIgnoreCase) &&
+                        property.Value.ValueKind == JsonValueKind.Number &&
+                        (!property.Value.TryGetInt32(out var version) || version > SnapshotSidecar.SupportedSchemaVersion))
+                    {
+                        throw new SnapshotSidecarException(SnapshotSidecarProblem.TooNew);
+                    }
+                    if (property.Name.Equals("snapshots", StringComparison.OrdinalIgnoreCase))
+                    {
+                        snapshots = property.Value;
+                    }
+                }
+
+                if (snapshots is not { ValueKind: JsonValueKind.Array } array ||
+                    array.EnumerateArray().Any(entry => entry.ValueKind != JsonValueKind.Object))
+                {
+                    throw new SnapshotSidecarException(SnapshotSidecarProblem.Corrupt);
+                }
+            }
+
             return JsonSerializer.Deserialize<SnapshotSidecar>(json, _options)
-                ?? new SnapshotSidecar { SourcePath = Path.GetFullPath(sourcePath) };
+                ?? throw new SnapshotSidecarException(SnapshotSidecarProblem.Corrupt);
         }
         catch (JsonException exception)
         {
-            throw new InvalidDataException("快照檔案格式損壞。", exception);
+            throw new SnapshotSidecarException(SnapshotSidecarProblem.Corrupt, exception);
         }
     }
+
+    /// <summary>What is wrong with the file at <paramref name="path"/> as a sidecar, or null when it is a
+    /// usable sidecar or cannot be read at all (a missing or locked file is not "something else").</summary>
+    private static SnapshotSidecarProblem? Inspect(string path)
+    {
+        string json;
+        try
+        {
+            json = File.ReadAllText(path);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+
+        try
+        {
+            Parse(json);
+            return null;
+        }
+        catch (SnapshotSidecarException exception)
+        {
+            return exception.Problem;
+        }
+    }
+
+    /// <summary>True when the file at a sidecar's name is in fact another kind of file, such as an
+    /// exported settings file, which must not be hidden, moved or rewritten as if it were the history.</summary>
+    private static bool IsSomethingElse(string path) => Inspect(path) == SnapshotSidecarProblem.NotSnapshotSidecar;
 }

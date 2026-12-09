@@ -10,8 +10,10 @@ namespace Glystrata.Editing;
 /// Enter, and inline symbol auto-replacement for arrows/ellipsis/em dash.</summary>
 public static class MarkdownTypingAssistant
 {
+    // CommonMark caps an ordered-list number at 9 digits; a longer number is not a list, so Enter after
+    // it does not continue one (and the next number always fits in an int).
     private static readonly Regex ListMarkerPattern = new(
-        @"^(?<indent>[ \t]*)(?<marker>[-*+]|\d+[.)])(?<checkbox>\s\[[ xX]\])?(?<rest>\s.*)?$",
+        @"^(?<indent>[ \t]*)(?<marker>[-*+]|[0-9]{1,9}[.)])(?<checkbox>\s\[[ xX]\])?(?<rest>\s.*)?$",
         RegexOptions.Compiled);
 
     private static readonly (string Trigger, string Replacement)[] SymbolReplacements =

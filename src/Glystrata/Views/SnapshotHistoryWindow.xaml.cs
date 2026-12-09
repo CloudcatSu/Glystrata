@@ -132,7 +132,7 @@ public partial class SnapshotHistoryWindow : Window
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
         {
-            MessageDialogs.Inform(this, _localization, _localization.Get("snapshot.title"), exception.Message);
+            MessageDialogs.Inform(this, _localization, _localization.Get("snapshot.title"), _localization.Describe(exception));
             UpdateButtons(false);
             DeleteAllButton.IsEnabled = false;
         }
@@ -253,7 +253,7 @@ public partial class SnapshotHistoryWindow : Window
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
         {
-            MessageDialogs.Inform(this, _localization, _localization.Get("snapshot.title"), exception.Message);
+            MessageDialogs.Inform(this, _localization, _localization.Get("snapshot.title"), _localization.Describe(exception));
         }
     }
 
@@ -322,7 +322,7 @@ public partial class SnapshotHistoryWindow : Window
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
         {
-            MessageDialogs.Inform(this, _localization, _localization.Get("snapshot.title"), exception.Message);
+            MessageDialogs.Inform(this, _localization, _localization.Get("snapshot.title"), _localization.Describe(exception));
         }
     }
 
@@ -344,9 +344,9 @@ public partial class SnapshotHistoryWindow : Window
             }
             RefreshAsync();
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
         {
-            MessageDialogs.Inform(this, _localization, _localization.Get("snapshot.title"), exception.Message);
+            MessageDialogs.Inform(this, _localization, _localization.Get("snapshot.title"), _localization.Describe(exception));
         }
     }
 
@@ -370,7 +370,7 @@ public partial class SnapshotHistoryWindow : Window
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
         {
-            MessageDialogs.Inform(this, _localization, _localization.Get("snapshot.title"), exception.Message);
+            MessageDialogs.Inform(this, _localization, _localization.Get("snapshot.title"), _localization.Describe(exception));
         }
     }
 

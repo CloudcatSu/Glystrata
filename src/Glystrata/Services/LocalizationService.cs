@@ -91,6 +91,7 @@ public sealed class LocalizationService
                 ["status.position"] = "第 {0} 行，第 {1} 欄",
                 ["status.autoSaved"] = "已自動儲存",
                 ["status.fileMissing"] = "檔案已被刪除或移走，儲存時會重新建立",
+                ["status.externalPending"] = "檔案已在外部變更，自動儲存已暫停（按 Ctrl+S 決定）",
                 ["status.characters"] = "字元",
                 ["status.selectedCharacters"] = "選取",
                 ["status.countMode.includeWhitespace"] = "字元（含空白與換行）",
@@ -108,7 +109,11 @@ public sealed class LocalizationService
                 ["dialog.keepLocal"] = "保留本機內容",
                 ["dialog.compare"] = "比較",
                 ["dialog.externalChangeTitle"] = "檔案已在外部變更",
-                ["dialog.externalChangeMessage"] = "目前檔案已被其他程式修改。要重新載入、比較，還是保留本機內容？",
+                ["dialog.externalChangeMessage"] = "目前檔案已被其他程式修改。要重新載入、比較，還是保留本機內容？\n\n保留本機內容會在下次儲存時覆寫其他程式的版本；選「比較」則先暫停自動儲存，等你決定。",
+                ["dialog.fileType.markdownAndText"] = "Markdown 與文字檔",
+                ["dialog.fileType.markdown"] = "Markdown",
+                ["dialog.fileType.yaml"] = "YAML",
+                ["dialog.fileType.all"] = "所有檔案",
                 ["dialog.reloadDiscardMessage"] = "這份文件有尚未儲存的修改，重新載入會捨棄這些修改。確定要重新載入嗎？",
                 ["dialog.unsavedTitle"] = "尚有未儲存變更",
                 ["dialog.unsavedMessage"] = "檔案尚有未儲存變更，要在關閉前儲存嗎？",
@@ -222,6 +227,10 @@ public sealed class LocalizationService
                 ["about.message"] = "輕量化的文字編輯器，支援語法渲染。",
                 ["error.open"] = "開啟檔案失敗",
                 ["error.save"] = "儲存檔案失敗",
+                ["error.saveTargetOpenElsewhere"] = "這個檔案正在另一個分頁中編輯，請先關閉那個分頁再另存到這裡。",
+                ["error.snapshotSidecarCorrupt"] = "快照檔案格式損壞。",
+                ["error.notSnapshotSidecar"] = "文件旁邊同名的 .gss 檔案不是快照檔（可能是匯出的設定檔），Glystrata 沒有變更它。請把那個檔案改名或移走。",
+                ["error.snapshotSidecarTooNew"] = "這份文件的快照檔是較新版本的 Glystrata 建立的，這個版本無法安全修改它。請更新 Glystrata。",
                 ["document.untitled"] = "未命名",
                 ["settings.error.invalidInteger"] = "請輸入有效的整數。",
                 ["settings.error.invalidNumber"] = "請輸入有效的數字。",
@@ -311,6 +320,7 @@ public sealed class LocalizationService
                 ["status.position"] = "Ln {0}, Col {1}",
                 ["status.autoSaved"] = "Auto-saved",
                 ["status.fileMissing"] = "File deleted or moved; saving will recreate it",
+                ["status.externalPending"] = "Changed by another program; auto-save paused (press Ctrl+S to decide)",
                 ["status.characters"] = "Characters",
                 ["status.selectedCharacters"] = "Selected",
                 ["status.countMode.includeWhitespace"] = "Characters (with whitespace and line breaks)",
@@ -328,7 +338,11 @@ public sealed class LocalizationService
                 ["dialog.keepLocal"] = "Keep local",
                 ["dialog.compare"] = "Compare",
                 ["dialog.externalChangeTitle"] = "File changed externally",
-                ["dialog.externalChangeMessage"] = "The current file was changed by another program. Reload, compare, or keep the local content?",
+                ["dialog.externalChangeMessage"] = "The current file was changed by another program. Reload, compare, or keep the local content?\n\nKeeping the local content overwrites the other program's version at the next save; Compare pauses auto-save until you decide.",
+                ["dialog.fileType.markdownAndText"] = "Markdown and text",
+                ["dialog.fileType.markdown"] = "Markdown",
+                ["dialog.fileType.yaml"] = "YAML",
+                ["dialog.fileType.all"] = "All files",
                 ["dialog.reloadDiscardMessage"] = "This document has unsaved changes, and reloading discards them. Reload anyway?",
                 ["dialog.unsavedTitle"] = "Unsaved changes",
                 ["dialog.unsavedMessage"] = "This file has unsaved changes. Save it before closing?",
@@ -442,6 +456,10 @@ public sealed class LocalizationService
                 ["about.message"] = "A lightweight text editor with syntax rendering.",
                 ["error.open"] = "Failed to open file",
                 ["error.save"] = "Failed to save file",
+                ["error.saveTargetOpenElsewhere"] = "This file is being edited in another tab. Close that tab before saving over it.",
+                ["error.snapshotSidecarCorrupt"] = "The snapshot file is damaged.",
+                ["error.notSnapshotSidecar"] = "The .gss file beside this document is not a snapshot file (it may be exported settings), so Glystrata left it unchanged. Rename or move that file.",
+                ["error.snapshotSidecarTooNew"] = "This document's snapshot file was made by a newer Glystrata, which this version cannot safely change. Update Glystrata.",
                 ["document.untitled"] = "Untitled",
                 ["settings.error.invalidInteger"] = "Please enter valid integer values.",
                 ["settings.error.invalidNumber"] = "Please enter valid number values.",
@@ -457,6 +475,24 @@ public sealed class LocalizationService
         _resources.TryGetValue(Language, out var dictionary) && dictionary.TryGetValue(key, out var value)
             ? value
             : key;
+
+    /// <summary>The message to show for <paramref name="exception"/>: the interface-language text where
+    /// the table has one, otherwise the exception's own message.</summary>
+    public string Describe(Exception exception) => exception switch
+    {
+        SnapshotSidecarException { Problem: SnapshotSidecarProblem.NotSnapshotSidecar } => Get("error.notSnapshotSidecar"),
+        SnapshotSidecarException { Problem: SnapshotSidecarProblem.TooNew } => Get("error.snapshotSidecarTooNew"),
+        SnapshotSidecarException => Get("error.snapshotSidecarCorrupt"),
+        _ => exception.Message
+    };
+
+    /// <summary>File-type filter of the dialogs that open documents.</summary>
+    public string OpenDocumentFilter =>
+        $"{Get("dialog.fileType.markdownAndText")}|*.md;*.markdown;*.mdown;*.yaml;*.yml;*.txt|{Get("dialog.fileType.all")}|*.*";
+
+    /// <summary>File-type filter of the dialogs that save a document under a new name.</summary>
+    public string SaveDocumentFilter =>
+        $"{Get("dialog.fileType.markdown")}|*.md|{Get("dialog.fileType.yaml")}|*.yaml;*.yml|{Get("dialog.fileType.all")}|*.*";
 
     public void Apply(AppLanguage language)
     {

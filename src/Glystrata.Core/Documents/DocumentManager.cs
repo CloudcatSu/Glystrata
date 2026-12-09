@@ -5,6 +5,9 @@ public sealed class DocumentManager : IDisposable
     private readonly Dictionary<string, DocumentSession> _documents = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<Guid, DocumentViewState> _views = new();
     private readonly Dictionary<Guid, SemaphoreSlim> _saveGates = new();
+    // Save As targets being written right now (canonical path → document), so two documents cannot
+    // both be moved onto the same file while the first write is still under way.
+    private readonly Dictionary<string, Guid> _saveAsTargets = new(StringComparer.OrdinalIgnoreCase);
     private readonly FileCodec _codec;
     private readonly FilePersistenceService _persistence;
     private bool _disposed;
@@ -94,12 +97,24 @@ public sealed class DocumentManager : IDisposable
 
         if (_views.Values.All(candidate => !ReferenceEquals(candidate.Document, view.Document)))
         {
-            _documents.Remove(view.Document.DocumentKey);
+            // Only if the key still points at this document: another one may own the path by now.
+            if (_documents.TryGetValue(view.Document.DocumentKey, out var owner) && ReferenceEquals(owner, view.Document))
+            {
+                _documents.Remove(view.Document.DocumentKey);
+            }
             view.Document.Dispose();
         }
     }
 
-    public async Task<SaveResult> SaveAsync(DocumentSession document, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// A plain save looks at the file once more right before writing and writes nothing if another
+    /// program has changed it since, unless the user agreed to replace that exact version
+    /// (<see cref="SaveResult.ExternalConflict"/>). A file that is gone is written back as usual.
+    /// </summary>
+    public Task<SaveResult> SaveAsync(DocumentSession document, CancellationToken cancellationToken = default) =>
+        SaveCoreAsync(document, checkDisk: true, cancellationToken);
+
+    private async Task<SaveResult> SaveCoreAsync(DocumentSession document, bool checkDisk, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(document);
         if (document.FilePath is null)
@@ -113,6 +128,12 @@ public sealed class DocumentManager : IDisposable
         {
             await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
             entered = true;
+            if (checkDisk && document.FilePath is { } path && File.Exists(path) &&
+                !document.MayOverwrite(FileFingerprint.Read(path)))
+            {
+                return SaveResult.ExternalConflict;
+            }
+
             var text = document.Text;
             var fingerprint = await _persistence.SaveAsync(document, text, cancellationToken).ConfigureAwait(false);
             document.MarkSaved(fingerprint, text);
@@ -133,18 +154,52 @@ public sealed class DocumentManager : IDisposable
         }
     }
 
+    /// <summary>
+    /// Refused without writing when another open document already has <paramref name="path"/>, or is
+    /// being saved there right now: the two buffers would take turns overwriting the same file. Skips
+    /// the external-change check, since the save dialog already asked about replacing the file.
+    /// </summary>
     public async Task<SaveResult> SaveAsAsync(DocumentSession document, string path, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(document);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
+        var targetKey = CanonicalizePath(path);
+        lock (_saveAsTargets)
+        {
+            if ((_documents.TryGetValue(targetKey, out var owner) && !ReferenceEquals(owner, document)) ||
+                (_saveAsTargets.TryGetValue(targetKey, out var writer) && writer != document.SessionId))
+            {
+                return SaveResult.TargetOpenElsewhere;
+            }
+            _saveAsTargets[targetKey] = document.SessionId;
+        }
+
+        try
+        {
+            return await SaveAsCoreAsync(document, path, cancellationToken);
+        }
+        finally
+        {
+            lock (_saveAsTargets)
+            {
+                _saveAsTargets.Remove(targetKey);
+            }
+        }
+    }
+
+    private async Task<SaveResult> SaveAsCoreAsync(DocumentSession document, string path, CancellationToken cancellationToken)
+    {
         var oldPath = document.FilePath;
         var oldKey = document.DocumentKey;
         document.SetFilePath(path);
-        var result = await SaveAsync(document, cancellationToken);
+        var result = await SaveCoreAsync(document, checkDisk: false, cancellationToken);
         if (result.Success)
         {
-            _documents.Remove(oldKey);
+            if (_documents.TryGetValue(oldKey, out var oldOwner) && ReferenceEquals(oldOwner, document))
+            {
+                _documents.Remove(oldKey);
+            }
             _documents[document.DocumentKey] = document;
         }
         else

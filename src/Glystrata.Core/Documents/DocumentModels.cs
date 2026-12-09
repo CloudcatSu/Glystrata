@@ -31,11 +31,28 @@ public sealed record DecodedText(
     LineEndingKind LineEnding,
     FileFingerprint Fingerprint);
 
-public sealed record SaveResult(bool Success, string? ErrorMessage, FileFingerprint? Fingerprint)
+public enum SaveFailureKind
 {
-    public static SaveResult Failed(string message) => new(false, message, null);
+    None,
+    Error,
+    /// <summary>Nothing was written: another program changed the file and the user has not agreed to
+    /// replace that version. Not an error; the caller asks the user.</summary>
+    ExternalConflict,
+    /// <summary>Save As onto a file that another open document is editing (or is being saved to).</summary>
+    TargetOpenElsewhere
+}
+
+public sealed record SaveResult(bool Success, string? ErrorMessage, FileFingerprint? Fingerprint, SaveFailureKind Failure = SaveFailureKind.None)
+{
+    public bool IsExternalConflict => Failure == SaveFailureKind.ExternalConflict;
+
+    public static SaveResult Failed(string message) => new(false, message, null, SaveFailureKind.Error);
 
     public static SaveResult Succeeded(FileFingerprint fingerprint) => new(true, null, fingerprint);
+
+    public static SaveResult ExternalConflict { get; } = new(false, null, null, SaveFailureKind.ExternalConflict);
+
+    public static SaveResult TargetOpenElsewhere { get; } = new(false, null, null, SaveFailureKind.TargetOpenElsewhere);
 }
 
 public sealed class DocumentSession : IDisposable, INotifyPropertyChanged
@@ -104,6 +121,18 @@ public sealed class DocumentSession : IDisposable, INotifyPropertyChanged
 
     public FileFingerprint? LastSavedFingerprint => _lastSavedFingerprint;
 
+    /// <summary>A version of the file written by another program that the user chose to replace with
+    /// this buffer ("keep local"). A plain save may write over exactly this version and no other.</summary>
+    public FileFingerprint? AcceptedDiskFingerprint { get; private set; }
+
+    /// <summary>Records the user's "keep local" answer for the version of the file now on disk.</summary>
+    public void AcceptDiskVersion(FileFingerprint fingerprint) => AcceptedDiskFingerprint = fingerprint;
+
+    /// <summary>Whether a plain save may write over a file whose current fingerprint is
+    /// <paramref name="onDisk"/>: the version this buffer last read or wrote, or one the user agreed to replace.</summary>
+    public bool MayOverwrite(FileFingerprint onDisk) =>
+        Equals(onDisk, _lastSavedFingerprint) || Equals(onDisk, AcceptedDiskFingerprint);
+
     public string? LastError
     {
         get => _lastError;
@@ -139,6 +168,7 @@ public sealed class DocumentSession : IDisposable, INotifyPropertyChanged
         Encoding = encoding;
         LineEnding = lineEnding;
         _lastSavedFingerprint = fingerprint;
+        AcceptedDiskFingerprint = null;
         _lastSavedText = text;
         Volatile.Write(ref _text, text);
         IsModified = false;
@@ -166,6 +196,7 @@ public sealed class DocumentSession : IDisposable, INotifyPropertyChanged
     public void MarkSaved(FileFingerprint fingerprint, string savedText)
     {
         _lastSavedFingerprint = fingerprint;
+        AcceptedDiskFingerprint = null;
         _lastSavedText = savedText;
         IsModified = !string.Equals(Text, savedText, StringComparison.Ordinal);
         LastError = null;

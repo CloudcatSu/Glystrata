@@ -35,7 +35,11 @@ public partial class MainWindow : Window
     private readonly Dictionary<Guid, DispatcherTimer> _autoSaveTimers = new();
     private readonly Dictionary<Guid, DispatcherTimer> _externalCheckTimers = new();
     private readonly Dictionary<Guid, FileSystemWatcher> _watchers = new();
-    private readonly Dictionary<Guid, FileFingerprint> _knownExternalFingerprints = new();
+    // The version of each file written by another program that the user was last asked about, so the
+    // periodic check does not ask about the same version over and over.
+    private readonly Dictionary<Guid, FileFingerprint> _promptedExternalFingerprints = new();
+    // Documents whose external change is still undecided: auto-save is paused until the user answers.
+    private readonly HashSet<Guid> _pendingExternalChanges = new();
     private readonly HashSet<Guid> _externalPromptsOpen = new();
     private readonly HashSet<Guid> _saveErrorsShown = new();
     private readonly HashSet<Guid> _missingFiles = new();
@@ -1912,7 +1916,7 @@ public partial class MainWindow : Window
         var dialog = new OpenFileDialog
         {
             Multiselect = true,
-            Filter = "Markdown and text|*.md;*.markdown;*.mdown;*.yaml;*.yml;*.txt|All files|*.*",
+            Filter = _localization.OpenDocumentFilter,
             CheckFileExists = true,
             Title = _localization.Get("file.open")
         };
@@ -2022,7 +2026,7 @@ public partial class MainWindow : Window
 
             var dialog = new SaveFileDialog
             {
-                Filter = "Markdown|*.md|YAML|*.yaml;*.yml|All files|*.*",
+                Filter = _localization.SaveDocumentFilter,
                 FileName = view.Document.IsUntitled ? "untitled.md" : Path.GetFileName(view.Document.FilePath),
                 Title = _localization.Get("file.saveAs"),
                 OverwritePrompt = true
@@ -2035,10 +2039,11 @@ public partial class MainWindow : Window
             var result = await _documents.SaveAsAsync(view.Document, dialog.FileName!);
             if (!result.Success)
             {
-                ShowSaveError(result.ErrorMessage);
+                ShowSaveError(DescribeSaveFailure(result));
                 return;
             }
 
+            ClearExternalState(view.Document);
             AttachDocument(view.Document);
             RebuildGroupsTree();
             RefreshPaneHeaders();
@@ -2056,7 +2061,27 @@ public partial class MainWindow : Window
     {
         try
         {
+            // A manual save over an undecided external change asks again; only "keep local" writes.
+            if (!automatic && !CheckExternalChange(document, askingAgain: true))
+            {
+                return;
+            }
+
             var result = await _documents.SaveAsync(document);
+            if (result.IsExternalConflict)
+            {
+                // The file changed again right before the write. Nothing was written.
+                if (!CheckExternalChange(document, askingAgain: !automatic))
+                {
+                    return;
+                }
+                result = await _documents.SaveAsync(document);
+                if (result.IsExternalConflict)
+                {
+                    SetExternalPending(document, true);
+                    return;
+                }
+            }
             if (!result.Success)
             {
                 // An automatic save is retried after every pause in typing. Report a file that cannot
@@ -2070,7 +2095,7 @@ public partial class MainWindow : Window
             }
             _saveErrorsShown.Remove(document.SessionId);
             _missingFiles.Remove(document.SessionId);
-            _knownExternalFingerprints.Remove(document.SessionId);
+            ClearExternalState(document);
             RefreshPaneHeaders();
             UpdateStatus(_localization.Get(automatic ? "status.autoSaved" : "status.saved"));
             ScheduleSessionSave();
@@ -2080,6 +2105,9 @@ public partial class MainWindow : Window
             ShowSaveError(exception);
         }
     }
+
+    private string? DescribeSaveFailure(SaveResult result) =>
+        result.Failure == SaveFailureKind.TargetOpenElsewhere ? _localization.Get("error.saveTargetOpenElsewhere") : result.ErrorMessage;
 
     private void ShowSaveError(Exception? exception)
     {
@@ -2179,7 +2207,8 @@ public partial class MainWindow : Window
         {
             watcher.Dispose();
         }
-        _knownExternalFingerprints.Remove(document.SessionId);
+        _promptedExternalFingerprints.Remove(document.SessionId);
+        _pendingExternalChanges.Remove(document.SessionId);
         _saveErrorsShown.Remove(document.SessionId);
         _missingFiles.Remove(document.SessionId);
         _lastChangedUtc.Remove(document.SessionId);
@@ -2261,7 +2290,7 @@ public partial class MainWindow : Window
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
             {
-                MessageDialogs.Inform(DialogOwner, _localization, _localization.Get("snapshot.title"), exception.Message);
+                MessageDialogs.Inform(DialogOwner, _localization, _localization.Get("snapshot.title"), _localization.Describe(exception));
             }
         };
         window.SelectedSnapshotChanged += (_, snapshot) => compareWindow?.SelectSnapshot(snapshot.Id);
@@ -2282,9 +2311,9 @@ public partial class MainWindow : Window
             var snapshot = await _snapshots.CreateAsync(view.Document, _settings.MaxSnapshotsPerFile);
             UpdateStatus(_localization.Get(snapshot is null ? "snapshot.unchanged" : "snapshot.created"));
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
         {
-            MessageDialogs.Inform(DialogOwner, _localization, _localization.Get("snapshot.title"), exception.Message);
+            MessageDialogs.Inform(DialogOwner, _localization, _localization.Get("snapshot.title"), _localization.Describe(exception));
         }
     }
 
@@ -2363,7 +2392,7 @@ public partial class MainWindow : Window
 
         var dialog = new SaveFileDialog
         {
-            Filter = "Markdown|*.md|YAML|*.yaml;*.yml|All files|*.*",
+            Filter = _localization.SaveDocumentFilter,
             FileName = "restored.md",
             Title = _localization.Get("snapshot.saveAsNew"),
             OverwritePrompt = true
@@ -2379,7 +2408,7 @@ public partial class MainWindow : Window
         if (!result.Success)
         {
             _documents.CloseView(newView.ViewId);
-            MessageDialogs.Inform(DialogOwner, _localization, _localization.Get("error.save"), result.ErrorMessage ?? _localization.Get("error.save"));
+            MessageDialogs.Inform(DialogOwner, _localization, _localization.Get("error.save"), DescribeSaveFailure(result) ?? _localization.Get("error.save"));
             return;
         }
         AttachDocument(newView.Document);
@@ -2545,7 +2574,7 @@ public partial class MainWindow : Window
         var dialog = new OpenFileDialog
         {
             Multiselect = true,
-            Filter = "Markdown and text|*.md;*.markdown;*.mdown;*.yaml;*.yml;*.txt|All files|*.*",
+            Filter = _localization.OpenDocumentFilter,
             Title = _localization.Get("group.openFile")
         };
         if (dialog.ShowDialog(DialogOwner) != true)
@@ -2649,6 +2678,12 @@ public partial class MainWindow : Window
                 document.LastSnapshotText = document.Text;
                 document.LastSnapshotUtc = now;
             }
+            catch (SnapshotSidecarException)
+            {
+                // The .gss beside the document is damaged, newer, or not a snapshot file, and it was left
+                // alone. Retrying every tick cannot help; try again once the text changes.
+                document.LastSnapshotText = document.Text;
+            }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
                 // 快照失敗不應中斷編輯器。
@@ -2740,11 +2775,11 @@ public partial class MainWindow : Window
                 _autoSaveTimers.Remove(document.SessionId);
                 if (document.IsModified && document.FilePath is not null)
                 {
-                    // The file on disk is no longer the one we read or wrote: ask before writing over
-                    // the other program's change. Keeping the local text re-arms this timer.
-                    if (HasUnansweredExternalChange(document))
+                    // The file on disk is no longer the one we read or wrote: ask (once per version)
+                    // before writing over the other program's change. Until the user keeps the local
+                    // text, auto-save stays paused; keeping it re-arms this timer.
+                    if (!CheckExternalChange(document))
                     {
-                        CheckExternalChange(document);
                         return;
                     }
                     await SaveDocumentAsync(document, automatic: true);
@@ -2826,29 +2861,30 @@ public partial class MainWindow : Window
         timer.Start();
     }
 
-    private bool HasUnansweredExternalChange(DocumentSession document)
+    private void SetExternalPending(DocumentSession document, bool pending)
     {
-        if (_externalPromptsOpen.Contains(document.SessionId))
+        if (pending ? _pendingExternalChanges.Add(document.SessionId) : _pendingExternalChanges.Remove(document.SessionId))
         {
-            return true;
-        }
-        if (document.FilePath is not { } path || !File.Exists(path))
-        {
-            return false;
-        }
-        try
-        {
-            var current = FileFingerprint.Read(path);
-            return !Equals(current, document.LastSavedFingerprint) &&
-                   !(_knownExternalFingerprints.TryGetValue(document.SessionId, out var known) && Equals(known, current));
-        }
-        catch (IOException)
-        {
-            return false;
+            RefreshPaneHeaders();
+            UpdateStatus();
         }
     }
 
-    private void CheckExternalChange(DocumentSession document)
+    /// <summary>After a reload or a successful save the buffer and the file agree again.</summary>
+    private void ClearExternalState(DocumentSession document)
+    {
+        _promptedExternalFingerprints.Remove(document.SessionId);
+        SetExternalPending(document, false);
+    }
+
+    /// <summary>
+    /// Looks for a change another program made to the file, and asks the user about it: once per
+    /// version of the file, or again when <paramref name="askingAgain"/> (a manual save). Only "keep
+    /// local" lets the buffer replace that version; reload replaces the buffer instead; compare, Esc,
+    /// the title bar's close button, or declining to discard local edits leave it undecided, which
+    /// pauses auto-save. Returns whether the buffer may now be written over the file.
+    /// </summary>
+    private bool CheckExternalChange(DocumentSession document, bool askingAgain = false)
     {
         // Runs after the watcher's debounce, so a program that saves by deleting and recreating the
         // file has put it back by now. A file that is still gone is reported in the status bar only.
@@ -2857,32 +2893,46 @@ public partial class MainWindow : Window
         {
             UpdateStatus();
         }
-        if (document.FilePath is not { } path || !File.Exists(path) || _externalPromptsOpen.Contains(document.SessionId))
+        if (_externalPromptsOpen.Contains(document.SessionId))
         {
-            return;
+            // The dialog pumps messages, so a timer can get here while it is up: nothing may be
+            // written before the question is answered.
+            return false;
+        }
+        if (document.FilePath is not { } path || !File.Exists(path))
+        {
+            // Nothing to overwrite: a save puts the file back.
+            SetExternalPending(document, false);
+            return true;
         }
         FileFingerprint current;
         try
         {
             current = FileFingerprint.Read(path);
         }
-        catch (IOException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            return;
+            // Unreadable right now; the save itself checks again and reports its own failure.
+            return true;
         }
-        if (Equals(current, document.LastSavedFingerprint) ||
-            (_knownExternalFingerprints.TryGetValue(document.SessionId, out var known) && Equals(known, current)))
+        if (document.MayOverwrite(current))
         {
-            return;
+            SetExternalPending(document, false);
+            return true;
         }
-        _knownExternalFingerprints[document.SessionId] = current;
-        // The dialog pumps messages, so the auto-save timer can fire while it is up; the marker keeps
-        // it from writing the local text over the file before the question is answered.
+        if (!askingAgain && _promptedExternalFingerprints.TryGetValue(document.SessionId, out var prompted) && Equals(prompted, current))
+        {
+            SetExternalPending(document, true);
+            return false;
+        }
+
+        _promptedExternalFingerprints[document.SessionId] = current;
         _externalPromptsOpen.Add(document.SessionId);
         int choice;
         try
         {
-            choice = MessageDialogs.Show(
+            // Esc and the close button must not pick "keep local", the last button.
+            choice = MessageDialogs.ShowWithoutCancelButton(
                 OwnerFor(document),
                 _localization,
                 _localization.Get("dialog.externalChangeTitle"),
@@ -2902,7 +2952,8 @@ public partial class MainWindow : Window
                     _localization.Get("dialog.cancel"));
                 if (confirm != 0)
                 {
-                    choice = 2;
+                    // Not a "keep local": the question stays open, and no compare window either.
+                    choice = -1;
                 }
             }
         }
@@ -2911,42 +2962,56 @@ public partial class MainWindow : Window
             _externalPromptsOpen.Remove(document.SessionId);
         }
 
-        if (choice == 0)
+        switch (choice)
         {
-            ReloadDocument(document);
-            return;
-        }
-        if (choice == 1)
-        {
-            CompareExternalDocument(document);
-        }
-        // choice == 2 (Keep local), Esc, or dismissing the dialog (-1) leave the local content untouched,
-        // and it still has to reach the disk.
-        if (document.IsModified)
-        {
-            ScheduleAutoSave(document);
+            case 0:
+                // A failed reload leaves the buffer as it was and the change undecided.
+                SetExternalPending(document, !ReloadDocument(document));
+                return false;
+            case 1:
+                SetExternalPending(document, true);
+                CompareExternalDocument(document);
+                return false;
+            case 2:
+                document.AcceptDiskVersion(current);
+                SetExternalPending(document, false);
+                if (document.IsModified)
+                {
+                    ScheduleAutoSave(document);
+                }
+                return true;
+            default:
+                SetExternalPending(document, true);
+                return false;
         }
     }
 
-    private void ReloadDocument(DocumentSession document)
+    private bool ReloadDocument(DocumentSession document)
     {
         if (document.FilePath is not { } path)
         {
-            return;
+            return false;
         }
         try
         {
             var decoded = _codec.Read(path);
             document.ApplyLoadedContent(decoded.Text, decoded.Encoding, decoded.LineEnding, decoded.Fingerprint);
             _lastChangedUtc.Remove(document.SessionId);
+            _promptedExternalFingerprints.Remove(document.SessionId);
             RefreshPaneHeaders();
             RebuildPaneLayout();
+            return true;
         }
-        catch (IOException exception)
+        catch (Exception exception) when (IsUnreadableFile(exception))
         {
             MessageDialogs.Inform(OwnerFor(document), _localization, _localization.Get("error.open"), exception.Message);
+            return false;
         }
     }
+
+    /// <summary>A file that is gone, locked, not ours to read, or not in an encoding the editor supports.</summary>
+    private static bool IsUnreadableFile(Exception exception) =>
+        exception is IOException or UnauthorizedAccessException or UnsupportedTextEncodingException;
 
     private void CompareExternalDocument(DocumentSession document)
     {
@@ -2960,7 +3025,7 @@ public partial class MainWindow : Window
             var window = new DiffWindow(document.Text, decoded.Text, DateTime.UtcNow, _diff, _localization) { Owner = OwnerFor(document) };
             window.Show();
         }
-        catch (IOException exception)
+        catch (Exception exception) when (IsUnreadableFile(exception))
         {
             MessageDialogs.Inform(OwnerFor(document), _localization, _localization.Get("error.open"), exception.Message);
         }
@@ -3067,6 +3132,8 @@ public partial class MainWindow : Window
     {
         var state = _missingFiles.Contains(view.Document.SessionId)
             ? _localization.Get("status.fileMissing")
+            : _pendingExternalChanges.Contains(view.Document.SessionId)
+            ? _localization.Get("status.externalPending")
             : view.Document.IsModified ? _localization.Get("status.modified") : (overrideText ?? _localization.Get("status.saved"));
         return $"{state} · {view.Document.Encoding} · {view.Document.LineEnding}";
     }
@@ -3363,12 +3430,33 @@ public partial class MainWindow : Window
                 return SaveDocumentAsSynchronously(document);
             }
 
+            // Closing with "Save" over an undecided external change asks again; only "keep local" writes,
+            // and any other answer keeps the tab (or the app) open.
+            if (!CheckExternalChange(document, askingAgain: true))
+            {
+                return false;
+            }
+
             var result = WaitOffUiThread(() => _documents.SaveAsync(document));
+            if (result.IsExternalConflict)
+            {
+                if (!CheckExternalChange(document, askingAgain: true))
+                {
+                    return false;
+                }
+                result = WaitOffUiThread(() => _documents.SaveAsync(document));
+                if (result.IsExternalConflict)
+                {
+                    SetExternalPending(document, true);
+                    return false;
+                }
+            }
             if (!result.Success)
             {
                 ShowSaveError(result.ErrorMessage);
                 return false;
             }
+            ClearExternalState(document);
             return true;
         }
         catch (Exception exception)
@@ -3382,7 +3470,7 @@ public partial class MainWindow : Window
     {
         var dialog = new SaveFileDialog
         {
-            Filter = "Markdown|*.md|YAML|*.yaml;*.yml|All files|*.*",
+            Filter = _localization.SaveDocumentFilter,
             FileName = document.IsUntitled ? "untitled.md" : Path.GetFileName(document.FilePath),
             Title = _localization.Get("file.saveAs"),
             OverwritePrompt = true
@@ -3396,10 +3484,11 @@ public partial class MainWindow : Window
         var result = WaitOffUiThread(() => _documents.SaveAsAsync(document, path));
         if (!result.Success)
         {
-            ShowSaveError(result.ErrorMessage);
+            ShowSaveError(DescribeSaveFailure(result));
             return false;
         }
 
+        ClearExternalState(document);
         AttachDocument(document);
         RebuildGroupsTree();
         RefreshPaneHeaders();

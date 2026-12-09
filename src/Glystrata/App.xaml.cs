@@ -60,7 +60,7 @@ public partial class App : Application
 
         try
         {
-            using var client = new NamedPipeClientStream(".", InstancePipeName, PipeDirection.Out);
+            using var client = Services.InstancePipe.CreateClient(InstancePipeName);
             // The pipe only opens once the other instance has built its window, and a cold start can
             // take several seconds, so a short wait would mistake a slow start for a dead one.
             client.Connect(InstanceConnectTimeoutMilliseconds);
@@ -137,41 +137,20 @@ public partial class App : Application
 
     private void StartInstancePipeServer(MainWindow window)
     {
-        _ = Task.Run(async () =>
-        {
-            while (true)
+        _ = Task.Run(() => Services.InstancePipe.RunServerAsync(
+            InstancePipeName,
+            // Always surface the window, even when the second instance had no files to hand
+            // over: it has already decided to exit, so if nothing comes forward the user sees
+            // their double-click do nothing at all.
+            paths => Dispatcher.InvokeAsync(() =>
             {
-                try
+                window.BringToFront();
+                if (paths.Count > 0)
                 {
-                    using var server = new NamedPipeServerStream(
-                        InstancePipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
-                    await server.WaitForConnectionAsync();
-                    using var reader = new StreamReader(server);
-                    var paths = new List<string>();
-                    string? line;
-                    while ((line = await reader.ReadLineAsync()) is not null)
-                    {
-                        paths.Add(line);
-                    }
-
-                    // Always surface the window, even when the second instance had no files to hand
-                    // over: it has already decided to exit, so if nothing comes forward the user sees
-                    // their double-click do nothing at all.
-                    await Dispatcher.InvokeAsync(() =>
-                    {
-                        window.BringToFront();
-                        if (paths.Count > 0)
-                        {
-                            window.OpenExternalPaths(paths);
-                        }
-                    });
+                    window.OpenExternalPaths(paths);
                 }
-                catch (Exception exception) when (exception is IOException or ObjectDisposedException)
-                {
-                    // 連線意外中斷時繼續等待下一次轉發請求。
-                }
-            }
-        });
+            }).Task,
+            CancellationToken.None));
     }
 
     private static void App_DispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)

@@ -68,14 +68,27 @@ public sealed class MarkdownPreviewService : IMarkdownPreviewService
 
     private static PreviewResource CreateFileResource(string source, string path, string baseDirectory)
     {
+        // Cheap textual check first, then resolve symlinks/junctions on both sides so a link inside
+        // the document folder cannot lead the reader to a file outside it.
         if (!IsWithinDirectory(path, baseDirectory))
         {
             return new PreviewResource(source, null, false, "圖片路徑必須位於文件目錄內。");
         }
 
-        return File.Exists(path)
-            ? new PreviewResource(source, path, true, null)
-            : new PreviewResource(source, path, false, "找不到圖片檔案。");
+        if (!File.Exists(path))
+        {
+            return new PreviewResource(source, path, false, "找不到圖片檔案。");
+        }
+
+        if (!RealPath.TryResolve(baseDirectory, out var realBase) || !RealPath.TryResolve(path, out var realPath))
+        {
+            return new PreviewResource(source, null, false, "無法解析圖片路徑。");
+        }
+
+        // The image is loaded from the resolved path, so what was checked is what gets opened.
+        return IsWithinDirectory(realPath, realBase)
+            ? new PreviewResource(source, realPath, true, null)
+            : new PreviewResource(source, null, false, "圖片路徑必須位於文件目錄內。");
     }
 
     private static bool IsWithinDirectory(string path, string baseDirectory)
