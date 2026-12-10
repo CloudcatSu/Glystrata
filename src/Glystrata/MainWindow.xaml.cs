@@ -2044,7 +2044,11 @@ public partial class MainWindow : Window
             }
 
             ClearExternalState(view.Document);
-            AttachDocument(view.Document);
+            if (IsOpen(view.Document))
+            {
+                // Its tab may have closed while the file was written; a closed document gets no watcher.
+                AttachDocument(view.Document);
+            }
             RebuildGroupsTree();
             RefreshPaneHeaders();
             _recent.Add(dialog.FileName!);
@@ -2675,25 +2679,30 @@ public partial class MainWindow : Window
 
     private void CheckAllExternalChanges()
     {
-        // Never on top of another question: a modal dialog (an external-change prompt, a save dialog)
-        // keeps the dispatcher running, and so this timer.
-        if (_isClosing || _externalPromptsOpen.Count > 0 || ComponentDispatcher.IsThreadModal)
-        {
-            return;
-        }
-
         foreach (var document in _documents.Views.Select(view => view.Document).Distinct().ToArray())
         {
-            if (_isClosing || _externalPromptsOpen.Count > 0 || ComponentDispatcher.IsThreadModal)
+            if (BackgroundWorkBlocked)
             {
                 return;
             }
-            if (document.FilePath is not null)
+            if (document.FilePath is not null && IsOpen(document))
             {
                 CheckExternalChange(document);
             }
         }
     }
+
+    /// <summary>
+    /// True while nothing may run on its own: the app is closing, or a question is on screen. A modal
+    /// dialog (an external-change prompt, "save before closing?", a save dialog, an error) keeps the
+    /// dispatcher running and so every timer, and an auto-save or a second prompt then would act behind
+    /// the user's back, e.g. writing the edits they are about to discard. Every background entry (the
+    /// sweep, the watcher's check, auto-save) waits for this to clear.
+    /// </summary>
+    private bool BackgroundWorkBlocked => _isClosing || _externalPromptsOpen.Count > 0 || ComponentDispatcher.IsThreadModal;
+
+    /// <summary>Whether a tab still shows <paramref name="document"/>; a closed one gets no prompt, watcher or save.</summary>
+    private bool IsOpen(DocumentSession document) => _documents.Views.Any(view => ReferenceEquals(view.Document, document));
 
     private async void SnapshotTimer_Tick(object? sender, EventArgs e)
     {
@@ -2808,8 +2817,16 @@ public partial class MainWindow : Window
             timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
             timer.Tick += async (_, _) =>
             {
+                if (BackgroundWorkBlocked && IsOpen(document))
+                {
+                    return; // keeps ticking; saves once the question on screen is answered
+                }
                 timer.Stop();
                 _autoSaveTimers.Remove(document.SessionId);
+                if (!IsOpen(document))
+                {
+                    return;
+                }
                 if (document.IsModified && document.FilePath is not null)
                 {
                     // The file on disk is no longer the one we read or wrote: ask (once per version)
@@ -2884,11 +2901,25 @@ public partial class MainWindow : Window
             }
             return;
         }
+        if (!IsOpen(document))
+        {
+            // A watcher event queued just before the last tab closed.
+            return;
+        }
         if (!_externalCheckTimers.TryGetValue(document.SessionId, out var timer))
         {
             timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
             timer.Tick += (_, _) =>
             {
+                if (!IsOpen(document))
+                {
+                    timer.Stop();
+                    return;
+                }
+                if (BackgroundWorkBlocked)
+                {
+                    return; // keeps ticking; checks once the question on screen is answered
+                }
                 timer.Stop();
                 CheckExternalChange(document);
             };
@@ -2923,7 +2954,13 @@ public partial class MainWindow : Window
     /// </summary>
     private bool CheckExternalChange(DocumentSession document, bool askingAgain = false)
     {
-        if (_documents.IsSaving(document))
+        if (!IsOpen(document))
+        {
+            return false;
+        }
+        // A manual save over an undecided change still asks again, as the plan requires, even with
+        // another save under way.
+        if (_documents.IsSaving(document) && !(askingAgain && _pendingExternalChanges.Contains(document.SessionId)))
         {
             // Our own write (or a Save As switching the path) is under way: what is on disk now (a
             // half-switched path, a file not yet replaced) says nothing about other programs. The
@@ -2980,7 +3017,8 @@ public partial class MainWindow : Window
                 OwnerFor(document),
                 _localization,
                 _localization.Get("dialog.externalChangeTitle"),
-                _localization.Get("dialog.externalChangeMessage"),
+                // Named, as on the Mac: the sweep can ask about a tab that is not the one in front.
+                $"{Path.GetFileName(path)}\n\n{_localization.Get("dialog.externalChangeMessage")}",
                 _localization.Get("dialog.reload"),
                 _localization.Get("dialog.compare"),
                 _localization.Get("dialog.keepLocal"));
@@ -3001,11 +3039,26 @@ public partial class MainWindow : Window
                 }
             }
         }
+        catch
+        {
+            _externalPromptsOpen.Remove(document.SessionId);
+            throw;
+        }
+
+        // Still marked as asking while the answer is applied: a reload or compare can show an error
+        // dialog, and a check for this document from inside it would ask a second question.
+        try
+        {
+            return ApplyExternalChoice(document, choice, current);
+        }
         finally
         {
             _externalPromptsOpen.Remove(document.SessionId);
         }
+    }
 
+    private bool ApplyExternalChoice(DocumentSession document, int choice, FileFingerprint current)
+    {
         switch (choice)
         {
             case 0:
@@ -3605,6 +3658,8 @@ public partial class MainWindow : Window
         WaitOffUiThread(async () =>
         {
             await PersistWorkspaceAsync(workspace).ConfigureAwait(false);
+            // A save already started (an auto-save, a Save As) finishes its write before teardown.
+            await _documents.WaitForWritesAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
             return true;
         });
         _documents.Dispose();

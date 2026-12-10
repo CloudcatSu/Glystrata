@@ -14,6 +14,7 @@ public sealed class DocumentManager : IDisposable
     private readonly FileCodec _codec;
     private readonly FilePersistenceService _persistence;
     private bool _disposed;
+    private int _writesInFlight;
 
     public DocumentManager(FileCodec? codec = null, FilePersistenceService? persistence = null)
     {
@@ -171,6 +172,7 @@ public sealed class DocumentManager : IDisposable
 
         var gate = GetSaveGate(document.SessionId);
         var entered = false;
+        Interlocked.Increment(ref _writesInFlight);
         try
         {
             await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -198,6 +200,21 @@ public sealed class DocumentManager : IDisposable
             {
                 gate.Release();
             }
+            Interlocked.Decrement(ref _writesInFlight);
+        }
+    }
+
+    /// <summary>
+    /// Waits, up to <paramref name="timeout"/>, until no file write is under way. Quitting calls this
+    /// before tearing down, so a save already started (an auto-save, a Save As) finishes its write.
+    /// Only the write itself is waited for, not what the UI does after it, which needs the UI thread.
+    /// </summary>
+    public async Task WaitForWritesAsync(TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (Volatile.Read(ref _writesInFlight) > 0 && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(25).ConfigureAwait(false);
         }
     }
 
@@ -308,14 +325,14 @@ public sealed class DocumentManager : IDisposable
             document.Dispose();
         }
 
-        foreach (var gate in _saveGates.Values)
-        {
-            gate.Dispose();
-        }
-
+        // The save gates are not disposed: a write still finishing would release one after this and
+        // throw. They hold no wait handle (AvailableWaitHandle is never used), so dropping them is enough.
         _documents.Clear();
         _views.Clear();
-        _saveGates.Clear();
+        lock (_saveGates)
+        {
+            _saveGates.Clear();
+        }
     }
 
     public static string CanonicalizePath(string path)

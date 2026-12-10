@@ -16,6 +16,66 @@ internal static class AuditVerification
         ExternalChange(directory);
         SaveAsTarget(directory);
         SnapshotSidecarKinds(directory);
+        SaveRaces(directory);
+    }
+
+    /// <summary>Codex round 2: a keystroke during a save stays unsaved, quitting mid-write does not throw,
+    /// and a reload pairs the text it read with that same version's fingerprint.</summary>
+    private static void SaveRaces(string directory)
+    {
+        // H2: the save finishing on a pool thread while the UI types. Each round the buffer is "a",
+        // a save of "a" finishes on another thread while "b" is typed; "b" must stay unsaved.
+        var racePath = Path.Combine(directory, "race.md");
+        File.WriteAllText(racePath, "a");
+        using (var manager = new DocumentManager())
+        {
+            var document = manager.Open(racePath);
+            var fingerprint = FileFingerprint.Read(racePath);
+            for (var round = 0; round < 20000; round++)
+            {
+                document.TextDocument.Text = "a";
+                document.MarkSaved(fingerprint, "a");
+                using var start = new ManualResetEventSlim();
+                var save = Task.Run(() =>
+                {
+                    start.Wait();
+                    document.MarkSaved(fingerprint, "a");
+                });
+                start.Set();
+                document.TextDocument.Text = "b";
+                save.GetAwaiter().GetResult();
+                if (!document.IsModified)
+                {
+                    throw new InvalidOperationException($"第 {round} 輪：存檔期間打的字被標成已儲存。");
+                }
+            }
+        }
+
+        // M5: quitting while a save is writing waits for it and does not throw on teardown.
+        var quitPath = Path.Combine(directory, "quit.md");
+        File.WriteAllText(quitPath, "x");
+        var quitting = new DocumentManager();
+        var quitDocument = quitting.Open(quitPath);
+        quitDocument.TextDocument.Text = new string('q', 32 * 1024 * 1024);
+        var writing = quitting.SaveAsync(quitDocument);
+        Wait(quitting.WaitForWritesAsync(TimeSpan.FromSeconds(30)));
+        quitting.Dispose();
+        var quitResult = Wait(writing);
+        VerificationAssert.True(quitResult.Success, $"結束時進行中的存檔應寫完、不丟例外：{quitResult.ErrorMessage}");
+        VerificationAssert.Equal(32 * 1024 * 1024L, new FileInfo(quitPath).Length, "結束前進行中的存檔應完整寫入。");
+        // Teardown racing an unfinished write: releasing the save gate afterwards must not throw.
+        var racing = new DocumentManager();
+        var racingDocument = racing.Open(quitPath);
+        racingDocument.TextDocument.Text = new string('r', 32 * 1024 * 1024);
+        var racingWrite = racing.SaveAsync(racingDocument);
+        racing.Dispose();
+        VerificationAssert.True(Wait(racingWrite).Success, "存檔途中處置 DocumentManager 不可讓存檔丟出 ObjectDisposedException。");
+
+        // Reload: the text and the fingerprint come from one open of the file.
+        var codecPath = Path.Combine(directory, "codec.md");
+        File.WriteAllText(codecPath, "content");
+        var decoded = new FileCodec().Read(codecPath);
+        VerificationAssert.Equal(FileFingerprint.Read(codecPath), decoded.Fingerprint, "讀檔時取得的 fingerprint 應與磁碟上的相同。");
     }
 
     /// <summary>1-1: a plain save never writes over another program's version unless the user kept
@@ -123,14 +183,14 @@ internal static class AuditVerification
         var closingDocument = closingView.Document;
         VerificationAssert.True(!manager.IsSaving(closingDocument), "尚未存檔時不應標成存檔中。");
         var saving = manager.SaveAsAsync(closingDocument, closingTarget);
+        // The external-change check skips a document while this is true (the path is half switched).
+        ExpectSavingWhileRunning(manager, closingDocument, saving, "另存新檔");
         if (saving.IsCompleted)
         {
-            Console.WriteLine("[Audit] 略過「另存途中關閉分頁」：寫入同步完成，無法在途中關閉。");
+            Console.WriteLine("[Audit] 略過「另存途中關閉分頁」：寫入已完成，無法在途中關閉。");
         }
         else
         {
-            // The external-change check skips a document while this is true (the path is half switched).
-            VerificationAssert.True(manager.IsSaving(closingDocument), "另存新檔寫入期間應標成存檔中。");
             manager.CloseView(closingView.ViewId);
             VerificationAssert.True(Wait(saving).Success, "途中關閉分頁，已開始的另存新檔仍應寫完。");
             VerificationAssert.True(!manager.IsSaving(closingDocument), "另存新檔完成後不應再標成存檔中。");
@@ -207,6 +267,9 @@ internal static class AuditVerification
         VerificationAssert.True(lockedBytes.SequenceEqual(File.ReadAllBytes(lockedSidecar)), "讀不到內容的 .gss，寫入被拒後位元組必須不變。");
         VerificationAssert.Equal(lockedTime, File.GetLastWriteTimeUtc(lockedSidecar), "讀不到內容的 .gss，寫入被拒後修改時間必須不變。");
 
+        // "Kind" in any case marks a settings file too, with or without a snapshots array.
+        ExpectLeftAlone(snapshots, directory, "kindcase.md", "{\"Kind\":\"glystrata-settings\",\"language\":0}",
+            SnapshotSidecarProblem.NotSnapshotSidecar, deletable: false);
         // A settings file is told apart by "kind" wherever it sits, even after a newer schemaVersion.
         ExpectLeftAlone(snapshots, directory, "kindlast.md", "{\"schemaVersion\":2,\"snapshots\":[],\"kind\":\"glystrata-settings\"}",
             SnapshotSidecarProblem.NotSnapshotSidecar, deletable: false);
@@ -272,6 +335,39 @@ internal static class AuditVerification
         File.WriteAllText(SnapshotSidecarStore.GetSidecarPath(settingsSource), macSettings);
         ExpectProblem(() => snapshots.ListAsync(settingsSource), SnapshotSidecarProblem.NotSnapshotSidecar, "Mac 匯出的設定檔");
         VerificationAssert.Equal(macSettings, File.ReadAllText(SnapshotSidecarStore.GetSidecarPath(settingsSource)), "Mac 匯出的設定檔必須完全不動。");
+
+        // The final Mac build's own files (docs/reference/mac-snapshots, PR #13).
+        var finalSource = Path.Combine(macDirectory, "筆記-最終版.md");
+        File.Copy(Path.Combine(samples, "筆記-最終版.md"), finalSource);
+        File.Copy(Path.Combine(samples, "筆記-最終版.md.gss"), SnapshotSidecarStore.GetSidecarPath(finalSource));
+        var finalFromMac = Wait(snapshots.ListAsync(finalSource));
+        VerificationAssert.Equal(3, finalFromMac.Count, "Mac 最終版寫出的快照檔應讀得到三筆。");
+        VerificationAssert.True(finalFromMac[1].Note.Length > 0, "Mac 最終版樣本的第二筆應有備註。");
+        VerificationAssert.Equal(1, finalFromMac.Count(snapshot => snapshot.Note.Length > 0), "Mac 最終版樣本只有第二筆有備註。");
+        using (var document = new DocumentManager().Open(finalSource))
+        {
+            document.TextDocument.Text += "\nWindows 最終版加的一行";
+            VerificationAssert.True(Wait(snapshots.CreateAsync(document, 20)) is not null, "Windows 應能在 Mac 最終版的快照檔上新增快照。");
+        }
+        var finalAfter = Wait(snapshots.ListAsync(finalSource));
+        VerificationAssert.Equal(4, finalAfter.Count, "Windows 寫回 Mac 最終版快照檔後應有四筆。");
+        VerificationAssert.True(finalFromMac.All(old => finalAfter.Any(snapshot => snapshot.Id == old.Id && snapshot.Note == old.Note && snapshot.Text == old.Text)),
+            "Windows 寫回後，Mac 原有的三筆（含備註）應完整保留。");
+
+        // The settings file the final Mac build exports, placed where a document's history would be.
+        var exported = File.ReadAllBytes(Path.Combine(samples, "glystrata-settings.gss"));
+        var exportedSource = Path.Combine(macDirectory, "設定旁邊.md");
+        File.WriteAllText(exportedSource, "text");
+        var exportedSidecar = SnapshotSidecarStore.GetSidecarPath(exportedSource);
+        File.WriteAllBytes(exportedSidecar, exported);
+        using (var document = new DocumentManager().Open(exportedSource))
+        {
+            document.TextDocument.Text = "edited";
+            ExpectProblem(() => snapshots.ListAsync(exportedSource), SnapshotSidecarProblem.NotSnapshotSidecar, "Mac 最終版匯出的設定檔：讀取快照");
+            ExpectProblem(() => snapshots.CreateAsync(document, 20), SnapshotSidecarProblem.NotSnapshotSidecar, "Mac 最終版匯出的設定檔：建立快照");
+            ExpectProblem(() => snapshots.DeleteAllAsync(exportedSource), SnapshotSidecarProblem.NotSnapshotSidecar, "Mac 最終版匯出的設定檔：刪除全部");
+        }
+        VerificationAssert.True(exported.SequenceEqual(File.ReadAllBytes(exportedSidecar)), "Mac 最終版匯出的設定檔必須完全不動。");
     }
 
     private static void ExpectLeftAlone(
@@ -299,6 +395,22 @@ internal static class AuditVerification
             ExpectProblem(() => snapshots.DeleteAllAsync(source), problem, $"{name}：刪除全部");
             VerificationAssert.Equal(content, File.ReadAllText(sidecar), $"{name}：刪除全部被拒後 .gss 必須完全不動。");
         }
+    }
+
+    /// <summary>
+    /// IsSaving is set before the save's first await and cleared in its finally, just before the task
+    /// completes. So it is read first: if it is false, the task must be finished, or finish within a
+    /// moment (the few instructions between the finally and completion). A save still running well
+    /// after that was never marked. The 64 MB text makes the write take far longer than the margin.
+    /// </summary>
+    private static void ExpectSavingWhileRunning(DocumentManager manager, DocumentSession document, Task task, string label)
+    {
+        if (manager.IsSaving(document))
+        {
+            return;
+        }
+
+        VerificationAssert.True(task.IsCompleted || task.Wait(TimeSpan.FromMilliseconds(50)), $"{label}寫入期間應標成存檔中。");
     }
 
     private static void ExpectIOException(Func<Task> action, string label)
