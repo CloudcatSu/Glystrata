@@ -74,6 +74,9 @@ final class AppModel {
     // Background housekeeping; see AppModel+Workspace.swift.
     @ObservationIgnored var isWorkspaceLoaded = false
     @ObservationIgnored var isQuitting = false
+    /// Documents whose edits the user chose to discard while quitting, with the text discarded.
+    /// Auto-save leaves them alone until quitting finishes or is called off.
+    @ObservationIgnored var discardedOnQuit: [UUID: String] = [:]
     /// The snapshot history windows open now, by window id.
     @ObservationIgnored var snapshotHistories: [String: SnapshotHistoryModel] = [:]
     @ObservationIgnored var pathsWaitingForWorkspace: [String] = []

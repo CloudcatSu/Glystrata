@@ -5,8 +5,14 @@ public struct FileCodec: Sendable {
 
     public func read(path: String) throws -> DecodedText {
         let fullPath = PathUtilities.fullPath(path)
-        let data = try Data(contentsOf: URL(fileURLWithPath: fullPath))
-        return try decode(data, fingerprint: FileFingerprint.read(path: fullPath))
+        // Bytes and fingerprint from the same open file: read separately, another program could
+        // replace the file in between, and the app would then take a version it never loaded as
+        // the one it may overwrite.
+        let handle = try FileHandle(forReadingFrom: URL(fileURLWithPath: fullPath))
+        defer { try? handle.close() }
+        let fingerprint = try FileFingerprint.read(descriptor: handle.fileDescriptor, path: fullPath)
+        let data = try handle.readToEnd() ?? Data()
+        return try decode(data, fingerprint: fingerprint)
     }
 
     public func decode(_ data: Data, fingerprint: FileFingerprint) throws -> DecodedText {

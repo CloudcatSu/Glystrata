@@ -99,12 +99,19 @@ public final class DocumentManager {
         }
     }
 
-    public func save(_ document: DocumentSession) async -> SaveResult {
+    /// `stillWanted` is asked when the save's turn comes, before the text is taken: a save queued
+    /// behind another one may no longer be wanted by then. A no writes nothing and returns `.cancelled`.
+    public func save(_ document: DocumentSession, stillWanted: (@MainActor () -> Bool)? = nil) async -> SaveResult {
         guard document.filePath != nil else {
             return .failed("未命名文件必須先另存新檔。")
         }
 
-        return await enqueueSave(document, to: nil)
+        return await enqueueSave(document, to: nil, stillWanted: stillWanted)
+    }
+
+    /// Waits until every save already queued for `document` has finished.
+    public func finishSaves(of document: DocumentSession) async {
+        _ = await saveTails[document.sessionID]?.value
     }
 
     /// Refused, without writing, when another open document already has `path`: the two buffers
@@ -152,10 +159,17 @@ public final class DocumentManager {
     /// that is gone is put back; one that is there but cannot be looked at is not written over
     /// blind, and the save fails. Save As skips that check: the save panel has already asked
     /// whether to replace the file there.
-    private func enqueueSave(_ document: DocumentSession, to newPath: String?) async -> SaveResult {
+    private func enqueueSave(
+        _ document: DocumentSession,
+        to newPath: String?,
+        stillWanted: (@MainActor () -> Bool)? = nil
+    ) async -> SaveResult {
         let previous = saveTails[document.sessionID]
         let task = Task { @MainActor () -> SaveResult in
             _ = await previous?.value
+            if let stillWanted, !stillWanted() {
+                return .cancelled
+            }
             guard let path = newPath ?? document.filePath else {
                 return .failed("未命名文件必須先另存新檔。")
             }
