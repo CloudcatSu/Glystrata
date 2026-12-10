@@ -51,6 +51,36 @@ internal static class AuditVerification
             }
         }
 
+        // A reload (B) racing a save of A finishing on a pool thread: whichever is applied last decides
+        // the saved version, and "modified" must agree with it. Saved A with B in the buffer is modified;
+        // saved B is not.
+        var reloadRacePath = Path.Combine(directory, "reload-race.md");
+        File.WriteAllText(reloadRacePath, "A");
+        using (var manager = new DocumentManager())
+        {
+            var document = manager.Open(reloadRacePath);
+            var savedA = new FileFingerprint(1, new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+            var loadedB = new FileFingerprint(1, new DateTime(2026, 1, 2, 0, 0, 0, DateTimeKind.Utc));
+            for (var round = 0; round < 20000; round++)
+            {
+                document.ApplyLoadedContent("A", FileEncodingKind.Utf8, LineEndingKind.Lf, savedA);
+                using var start = new ManualResetEventSlim();
+                var save = Task.Run(() =>
+                {
+                    start.Wait();
+                    document.MarkSaved(savedA, "A");
+                });
+                start.Set();
+                document.ApplyLoadedContent("B", FileEncodingKind.Utf8, LineEndingKind.Lf, loadedB);
+                save.GetAwaiter().GetResult();
+                var expectModified = Equals(document.LastSavedFingerprint, savedA);
+                if (document.IsModified != expectModified)
+                {
+                    throw new InvalidOperationException($"第 {round} 輪：重新載入與背景存檔交錯後，未儲存標記與已存版本不一致。");
+                }
+            }
+        }
+
         // M5: quitting while a save is writing waits for it and does not throw on teardown.
         var quitPath = Path.Combine(directory, "quit.md");
         File.WriteAllText(quitPath, "x");

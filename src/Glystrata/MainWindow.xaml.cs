@@ -2864,6 +2864,12 @@ public partial class MainWindow : Window
             oldWatcher.Dispose();
             _watchers.Remove(document.SessionId);
         }
+        // A FilePath change queued before the last tab closed (a Save As finishing) can arrive after
+        // the document was detached; a closed document gets no new watcher.
+        if (_isClosing || !IsOpen(document))
+        {
+            return;
+        }
         if (document.FilePath is not { } path || !File.Exists(path))
         {
             return;

@@ -176,11 +176,15 @@ public sealed class DocumentSession : IDisposable, INotifyPropertyChanged
 
         Encoding = encoding;
         LineEnding = lineEnding;
-        _lastSavedFingerprint = fingerprint;
-        AcceptedDiskFingerprint = null;
-        _lastSavedText = text;
-        Volatile.Write(ref _text, text);
-        IsModified = false;
+        // Under the same lock as a save finishing on a pool thread, so the saved text, its fingerprint
+        // and "modified" always come from whichever of the two was applied last.
+        RefreshModified(() =>
+        {
+            _lastSavedFingerprint = fingerprint;
+            AcceptedDiskFingerprint = null;
+            _lastSavedText = text;
+            Volatile.Write(ref _text, text);
+        });
         LastError = null;
         OnPropertyChanged(nameof(Text));
         OnPropertyChanged(nameof(Encoding));
@@ -190,10 +194,10 @@ public sealed class DocumentSession : IDisposable, INotifyPropertyChanged
     public void ApplyRestoredContent(string text, FileEncodingKind encoding, LineEndingKind lineEnding)
     {
         ReplaceBuffer(text);
-        Volatile.Write(ref _text, text);
         Encoding = encoding;
         LineEnding = lineEnding;
-        IsModified = true;
+        // A restored version counts as an edit even when it matches what is saved.
+        RefreshModified(() => Volatile.Write(ref _text, text), forceModified: true);
         LastError = null;
         OnPropertyChanged(nameof(Text));
         OnPropertyChanged(nameof(Encoding));
@@ -204,9 +208,12 @@ public sealed class DocumentSession : IDisposable, INotifyPropertyChanged
     /// may have moved on by the time it finishes; anything typed meanwhile is still unsaved.</param>
     public void MarkSaved(FileFingerprint fingerprint, string savedText)
     {
-        _lastSavedFingerprint = fingerprint;
-        AcceptedDiskFingerprint = null;
-        RefreshModified(() => _lastSavedText = savedText);
+        RefreshModified(() =>
+        {
+            _lastSavedFingerprint = fingerprint;
+            AcceptedDiskFingerprint = null;
+            _lastSavedText = savedText;
+        });
         LastError = null;
     }
 
@@ -265,13 +272,13 @@ public sealed class DocumentSession : IDisposable, INotifyPropertyChanged
     }
 
     /// <summary>Applies <paramref name="update"/> and recomputes <see cref="IsModified"/> in one step.</summary>
-    private void RefreshModified(Action update)
+    private void RefreshModified(Action update, bool forceModified = false)
     {
         bool changed;
         lock (_modifiedLock)
         {
             update();
-            var modified = !string.Equals(Text, _lastSavedText, StringComparison.Ordinal);
+            var modified = forceModified || !string.Equals(Text, _lastSavedText, StringComparison.Ordinal);
             changed = modified != _isModified;
             _isModified = modified;
         }
