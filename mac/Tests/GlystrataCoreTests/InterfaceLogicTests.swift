@@ -174,3 +174,18 @@ struct DialogTextTests {
         #expect(DialogText.about(name, "Save?") == "Untitled\n\nSave?")
     }
 }
+
+struct ExternalChangeChoiceTests {
+    @Test func eachButtonGivesItsAnswer() {
+        #expect(ExternalChangeChoice(button: 0) == .reload)
+        #expect(ExternalChangeChoice(button: 1) == .compare)
+        #expect(ExternalChangeChoice(button: 2) == .keepLocal)
+    }
+
+    @Test func puttingTheQuestionAwayLeavesItUndecided() {
+        // Escape, a closed window, or any response that is not one of the three buttons.
+        #expect(ExternalChangeChoice(button: nil) == .undecided)
+        #expect(ExternalChangeChoice(button: 3) == .undecided)
+        #expect(ExternalChangeChoice(button: -1) == .undecided)
+    }
+}
