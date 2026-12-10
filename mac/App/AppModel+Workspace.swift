@@ -436,12 +436,12 @@ extension AppModel {
         if let view = documents.views.first(where: { $0.document === document && isVisible($0) }) {
             select(view)
         }
-        let choice = askAboutExternalChange(of: path)
+        let choice = askAboutExternalChange(of: document)
         // Reloading throws the local edits away; that needs its own yes. Saying no leaves the
         // question open rather than quietly choosing to overwrite.
         if choice == .reload, document.isModified, !confirm(
             title: localization.get("dialog.externalChangeTitle"),
-            message: localization.get("dialog.reloadDiscardMessage"),
+            message: DialogText.about(displayName(of: document), localization.get("dialog.reloadDiscardMessage")),
             confirmTitle: localization.get("dialog.reload")) {
             return .undecided
         }
@@ -473,10 +473,10 @@ extension AppModel {
         case undecided
     }
 
-    private func askAboutExternalChange(of path: String) -> ExternalChangeChoice {
+    private func askAboutExternalChange(of document: DocumentSession) -> ExternalChangeChoice {
         let alert = NSAlert()
         alert.messageText = localization.get("dialog.externalChangeTitle")
-        alert.informativeText = "\((path as NSString).lastPathComponent)\n\n\(localization.get("dialog.externalChangeMessage"))"
+        alert.informativeText = DialogText.about(displayName(of: document), localization.get("dialog.externalChangeMessage"))
         alert.addButton(withTitle: localization.get("dialog.reload"))
         alert.addButton(withTitle: localization.get("dialog.compare"))
         // No Escape key here: "keep local" allows overwriting the other version, which must be a
@@ -557,7 +557,7 @@ extension AppModel {
             }
             select(view)
 
-            switch confirmUnsavedChanges() {
+            switch confirmUnsavedChanges(of: document) {
             case .save:
                 discardedOnQuit[document.sessionID] = nil
                 guard await save(view), !document.isModified else {

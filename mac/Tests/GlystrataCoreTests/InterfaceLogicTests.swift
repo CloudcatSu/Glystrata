@@ -159,3 +159,18 @@ import Testing
         }
     }
 }
+
+struct DialogTextTests {
+    @Test func aQuestionNamesTheFileAboveTheMessage() {
+        let name = DialogText.displayName(filePath: "/Users/someone/筆記/計畫.md", untitled: "未命名")
+        #expect(name == "計畫.md")
+        #expect(DialogText.about(name, "檔案尚有未儲存變更，要在關閉前儲存嗎？")
+            == "計畫.md\n\n檔案尚有未儲存變更，要在關閉前儲存嗎？")
+    }
+
+    @Test func anUntitledDocumentIsNamedAsOnItsTab() {
+        let name = DialogText.displayName(filePath: nil, untitled: "Untitled")
+        #expect(name == "Untitled")
+        #expect(DialogText.about(name, "Save?") == "Untitled\n\nSave?")
+    }
+}
