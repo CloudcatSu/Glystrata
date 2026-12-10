@@ -486,6 +486,17 @@ public sealed class LocalizationService
         _ => exception.Message
     };
 
+    /// <summary>The name a document goes by in the interface, as on its tab: the file name, or
+    /// "Untitled" for a document never saved.</summary>
+    public string DocumentName(Glystrata.Core.Documents.DocumentSession document) =>
+        document.FilePath is { } path ? Path.GetFileName(path) : Get("document.untitled");
+
+    /// <summary>A dialog message about one document: its name, a blank line, then
+    /// <paramref name="message"/>. Every question about a particular document uses this shape (the
+    /// Mac build too), since the document asked about is not always the one in front.</summary>
+    public string AboutDocument(Glystrata.Core.Documents.DocumentSession document, string message) =>
+        $"{DocumentName(document)}\n\n{message}";
+
     /// <summary>File-type filter of the dialogs that open documents.</summary>
     public string OpenDocumentFilter =>
         $"{Get("dialog.fileType.markdownAndText")}|*.md;*.markdown;*.mdown;*.yaml;*.yml;*.txt|{Get("dialog.fileType.all")}|*.*";
