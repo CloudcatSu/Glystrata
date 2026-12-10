@@ -115,13 +115,16 @@ public sealed class DocumentManager : IDisposable
     /// program has changed it since, unless the user agreed to replace that exact version
     /// (<see cref="SaveResult.ExternalConflict"/>). A file that is gone is written back as usual.
     /// </summary>
-    public async Task<SaveResult> SaveAsync(DocumentSession document, CancellationToken cancellationToken = default)
+    /// <param name="stillWanted">Asked once the save's turn comes, before the text is taken: a save
+    /// queued behind another one may no longer be wanted by then (the user chose not to save). It runs
+    /// on a pool thread, so it may only read thread-safe state. False → <see cref="SaveResult.Withdrawn"/>.</param>
+    public async Task<SaveResult> SaveAsync(DocumentSession document, Func<bool>? stillWanted = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(document);
         BeginSave(document);
         try
         {
-            return await SaveCoreAsync(document, checkDisk: true, cancellationToken).ConfigureAwait(false);
+            return await SaveCoreAsync(document, checkDisk: true, cancellationToken, stillWanted).ConfigureAwait(false);
         }
         finally
         {
@@ -162,7 +165,7 @@ public sealed class DocumentManager : IDisposable
         }
     }
 
-    private async Task<SaveResult> SaveCoreAsync(DocumentSession document, bool checkDisk, CancellationToken cancellationToken)
+    private async Task<SaveResult> SaveCoreAsync(DocumentSession document, bool checkDisk, CancellationToken cancellationToken, Func<bool>? stillWanted = null)
     {
         ArgumentNullException.ThrowIfNull(document);
         if (document.FilePath is null)
@@ -177,6 +180,10 @@ public sealed class DocumentManager : IDisposable
         {
             await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
             entered = true;
+            if (stillWanted is not null && !stillWanted())
+            {
+                return SaveResult.Withdrawn;
+            }
             if (checkDisk && document.FilePath is { } path && File.Exists(path) &&
                 !document.MayOverwrite(FileFingerprint.Read(path)))
             {

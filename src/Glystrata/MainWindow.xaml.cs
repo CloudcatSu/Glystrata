@@ -2071,7 +2071,15 @@ public partial class MainWindow : Window
                 return;
             }
 
-            var result = await _documents.SaveAsync(document);
+            // An auto-save may wait behind a slow save; if the user lets the edits go meanwhile, it must
+            // not write them when its turn comes.
+            var sessionId = document.SessionId;
+            Func<bool>? stillWanted = automatic ? () => !_withdrawnSaves.ContainsKey(sessionId) : null;
+            var result = await _documents.SaveAsync(document, stillWanted);
+            if (result.Failure == SaveFailureKind.Withdrawn)
+            {
+                return;
+            }
             if (result.IsExternalConflict)
             {
                 // The file changed again right before the write. Nothing was written. An automatic save
@@ -2157,6 +2165,7 @@ public partial class MainWindow : Window
             }
             if (choice == 1)
             {
+                _withdrawnSaves[view.Document.SessionId] = 0;
                 break;
             }
             if (!SaveDocumentSynchronously(view.Document))
@@ -2676,6 +2685,9 @@ public partial class MainWindow : Window
 
     private DispatcherTimer? _snapshotTimer;
     private DispatcherTimer? _externalSweepTimer;
+    // Documents whose unsaved edits the user chose to discard (closing the last tab, or quitting). An
+    // auto-save already queued behind another save reads this when its turn comes, on a pool thread.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, byte> _withdrawnSaves = new();
 
     private void CheckAllExternalChanges()
     {
@@ -3594,6 +3606,16 @@ public partial class MainWindow : Window
         return true;
     }
 
+    /// <summary>Quitting called off: documents let go during it are back to normal, auto-save included.</summary>
+    private void CancelQuit(CancelEventArgs e, IEnumerable<DocumentSession> discarded)
+    {
+        e.Cancel = true;
+        foreach (var document in discarded)
+        {
+            _withdrawnSaves.TryRemove(document.SessionId, out _);
+        }
+    }
+
     private void Window_Closing(object? sender, CancelEventArgs e)
     {
         if (_isClosing)
@@ -3616,17 +3638,18 @@ public partial class MainWindow : Window
             if (choice != 0 && choice != 1)
             {
                 // Cancel button, Esc, or dismissing the dialog (-1) must never be treated as a confirmation.
-                e.Cancel = true;
+                CancelQuit(e, discarded);
                 return;
             }
             if (choice == 1)
             {
                 discarded.Add(document);
+                _withdrawnSaves[document.SessionId] = 0;
                 continue;
             }
             if (!SaveDocumentSynchronously(document))
             {
-                e.Cancel = true;
+                CancelQuit(e, discarded);
                 return;
             }
         }

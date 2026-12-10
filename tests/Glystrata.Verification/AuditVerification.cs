@@ -71,6 +71,26 @@ internal static class AuditVerification
         racing.Dispose();
         VerificationAssert.True(Wait(racingWrite).Success, "存檔途中處置 DocumentManager 不可讓存檔丟出 ObjectDisposedException。");
 
+        // A save queued behind a slow one, no longer wanted by the time its turn comes ("don't save"),
+        // writes nothing: the file keeps what the first save wrote.
+        var queuedPath = Path.Combine(directory, "queued.md");
+        File.WriteAllText(queuedPath, "x");
+        using (var manager = new DocumentManager())
+        {
+            var document = manager.Open(queuedPath);
+            var firstText = new string('1', 32 * 1024 * 1024);
+            document.TextDocument.Text = firstText;
+            var first = manager.SaveAsync(document);
+            document.TextDocument.Text = "discarded edit";
+            var wanted = true;
+            var queued = manager.SaveAsync(document, () => Volatile.Read(ref wanted));
+            Volatile.Write(ref wanted, false);
+            VerificationAssert.True(Wait(first).Success, "第一次存檔應成功。");
+            VerificationAssert.Equal(SaveFailureKind.Withdrawn, Wait(queued).Failure, "排隊中、已不需要的存檔應撤回。");
+            VerificationAssert.Equal(firstText.Length, File.ReadAllText(queuedPath).Length, "撤回的存檔不可寫入捨棄的編輯。");
+            VerificationAssert.True(document.IsModified, "撤回後文件仍是未儲存。");
+        }
+
         // Reload: the text and the fingerprint come from one open of the file.
         var codecPath = Path.Combine(directory, "codec.md");
         File.WriteAllText(codecPath, "content");

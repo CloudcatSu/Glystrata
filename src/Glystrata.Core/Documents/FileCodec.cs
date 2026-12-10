@@ -18,7 +18,9 @@ public sealed class FileCodec
         var fullPath = Path.GetFullPath(path);
         // Content and fingerprint come from the same open handle: read separately, another program's
         // write in between would pair this text with the fingerprint of a version never read.
-        using var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        // No write sharing, so nobody rewrites the file in place mid-read (an atomic replace by another
+        // program still works: that needs only delete sharing).
+        using var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
         var bytes = new byte[stream.Length];
         stream.ReadExactly(bytes);
         var fingerprint = new FileFingerprint(bytes.LongLength, File.GetLastWriteTimeUtc(stream.SafeFileHandle));
