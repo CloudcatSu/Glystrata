@@ -207,8 +207,13 @@ final class AppModel {
     }
 
     func title(for view: DocumentViewState) -> String {
-        let name = view.document.filePath.map { ($0 as NSString).lastPathComponent } ?? localization.get("document.untitled")
+        let name = displayName(of: view.document)
         return view.document.isModified ? "\(name) •" : name
+    }
+
+    /// The name a question about `document` calls it by: the one on its tab, without the mark for unsaved changes.
+    func displayName(of document: DocumentSession) -> String {
+        DialogText.displayName(filePath: document.filePath, untitled: localization.get("document.untitled"))
     }
 
     // MARK: - Editors
@@ -358,7 +363,7 @@ final class AppModel {
     func close(_ view: DocumentViewState) async {
         let isLastView = !documents.views.contains { $0.document === view.document && $0.viewID != view.viewID }
         if view.document.isModified && isLastView {
-            switch confirmUnsavedChanges() {
+            switch confirmUnsavedChanges(of: view.document) {
             case .save:
                 // Typing can go on while the save is written; those edits are not on disk yet.
                 guard await save(view), !view.document.isModified else {
@@ -474,10 +479,10 @@ final class AppModel {
         case cancel
     }
 
-    func confirmUnsavedChanges() -> UnsavedChoice {
+    func confirmUnsavedChanges(of document: DocumentSession) -> UnsavedChoice {
         let alert = NSAlert()
         alert.messageText = localization.get("dialog.unsavedTitle")
-        alert.informativeText = localization.get("dialog.unsavedMessage")
+        alert.informativeText = DialogText.about(displayName(of: document), localization.get("dialog.unsavedMessage"))
         alert.addButton(withTitle: localization.get("file.save"))
         // AppKit gives Esc only to a button titled "Cancel" in English.
         alert.addButton(withTitle: localization.get("dialog.cancel")).keyEquivalent = "\u{1b}"
