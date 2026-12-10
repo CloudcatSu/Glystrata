@@ -129,11 +129,14 @@ public partial class SnapshotHistoryWindow : Window
             }
             UpdateButtons(SelectedSnapshot is not null);
             DeleteAllButton.IsEnabled = entries.Count > 0;
+            CreateSnapshotButton.IsEnabled = true;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
         {
             MessageDialogs.Inform(this, _localization, _localization.Get("snapshot.title"), _localization.Describe(exception));
             UpdateButtons(false);
+            // Creating a snapshot would only hit the same file again and fail.
+            CreateSnapshotButton.IsEnabled = false;
             // A damaged history may still be deleted (after the usual confirmation): it is the way out
             // of one that will not open. Anything else that could not be read is left alone.
             DeleteAllButton.IsEnabled = exception is SnapshotSidecarException { Problem: SnapshotSidecarProblem.Corrupt };

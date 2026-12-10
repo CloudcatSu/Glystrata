@@ -16,8 +16,15 @@ public sealed class FileCodec
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         var fullPath = Path.GetFullPath(path);
-        var bytes = File.ReadAllBytes(fullPath);
-        return Decode(bytes, FileFingerprint.Read(fullPath));
+        // Content and fingerprint come from the same open handle: read separately, another program's
+        // write in between would pair this text with the fingerprint of a version never read.
+        // No write sharing, so nobody rewrites the file in place mid-read (an atomic replace by another
+        // program still works: that needs only delete sharing).
+        using var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        var bytes = new byte[stream.Length];
+        stream.ReadExactly(bytes);
+        var fingerprint = new FileFingerprint(bytes.LongLength, File.GetLastWriteTimeUtc(stream.SafeFileHandle));
+        return Decode(bytes, fingerprint);
     }
 
     public DecodedText Decode(byte[] bytes, FileFingerprint fingerprint)

@@ -39,7 +39,10 @@ public enum SaveFailureKind
     /// replace that version. Not an error; the caller asks the user.</summary>
     ExternalConflict,
     /// <summary>Save As onto a file that another open document is editing (or is being saved to).</summary>
-    TargetOpenElsewhere
+    TargetOpenElsewhere,
+    /// <summary>Nothing was written: by the time the save's turn came, it was no longer wanted (the user
+    /// chose not to save the document). Not an error.</summary>
+    Withdrawn
 }
 
 public sealed record SaveResult(bool Success, string? ErrorMessage, FileFingerprint? Fingerprint, SaveFailureKind Failure = SaveFailureKind.None)
@@ -53,6 +56,8 @@ public sealed record SaveResult(bool Success, string? ErrorMessage, FileFingerpr
     public static SaveResult ExternalConflict { get; } = new(false, null, null, SaveFailureKind.ExternalConflict);
 
     public static SaveResult TargetOpenElsewhere { get; } = new(false, null, null, SaveFailureKind.TargetOpenElsewhere);
+
+    public static SaveResult Withdrawn { get; } = new(false, null, null, SaveFailureKind.Withdrawn);
 }
 
 public sealed class DocumentSession : IDisposable, INotifyPropertyChanged
@@ -66,6 +71,10 @@ public sealed class DocumentSession : IDisposable, INotifyPropertyChanged
     private FileFingerprint? _lastSavedFingerprint;
     private string _lastSavedText;
     private string? _lastError;
+    // A save finishes on a pool thread while typing goes on on the UI thread. Each side updates its
+    // half (the saved text, or the buffer text) and recomputes "modified" under this lock, so the
+    // later of the two always sees both and a keystroke made during a save cannot be marked saved.
+    private readonly object _modifiedLock = new();
 
     public DocumentSession(
         string? filePath,
@@ -197,8 +206,7 @@ public sealed class DocumentSession : IDisposable, INotifyPropertyChanged
     {
         _lastSavedFingerprint = fingerprint;
         AcceptedDiskFingerprint = null;
-        _lastSavedText = savedText;
-        IsModified = !string.Equals(Text, savedText, StringComparison.Ordinal);
+        RefreshModified(() => _lastSavedText = savedText);
         LastError = null;
     }
 
@@ -250,11 +258,28 @@ public sealed class DocumentSession : IDisposable, INotifyPropertyChanged
         }
 
         var text = TextDocument.Text;
-        Volatile.Write(ref _text, text);
-        IsModified = !string.Equals(text, _lastSavedText, StringComparison.Ordinal);
+        RefreshModified(() => Volatile.Write(ref _text, text));
         LastError = null;
         OnPropertyChanged(nameof(Text));
         TextChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>Applies <paramref name="update"/> and recomputes <see cref="IsModified"/> in one step.</summary>
+    private void RefreshModified(Action update)
+    {
+        bool changed;
+        lock (_modifiedLock)
+        {
+            update();
+            var modified = !string.Equals(Text, _lastSavedText, StringComparison.Ordinal);
+            changed = modified != _isModified;
+            _isModified = modified;
+        }
+
+        if (changed)
+        {
+            OnPropertyChanged(nameof(IsModified));
+        }
     }
 
     private void ReplaceBuffer(string text)

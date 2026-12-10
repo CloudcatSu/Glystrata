@@ -352,8 +352,9 @@ public sealed class SnapshotSidecarStore
                     throw new SnapshotSidecarException(SnapshotSidecarProblem.Corrupt);
                 }
 
-                // "kind" decides first, wherever it sits: a settings file is never "too new" or "damaged".
-                if (root.EnumerateObject().Any(property => property.NameEquals("kind")))
+                // "kind" decides first, wherever it sits and however it is cased: a settings file is
+                // never "too new" or "damaged". Field names are matched without case, as elsewhere.
+                if (root.EnumerateObject().Any(property => property.Name.Equals("kind", StringComparison.OrdinalIgnoreCase)))
                 {
                     throw new SnapshotSidecarException(SnapshotSidecarProblem.NotSnapshotSidecar);
                 }

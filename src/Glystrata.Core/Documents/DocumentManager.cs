@@ -14,6 +14,7 @@ public sealed class DocumentManager : IDisposable
     private readonly FileCodec _codec;
     private readonly FilePersistenceService _persistence;
     private bool _disposed;
+    private int _writesInFlight;
 
     public DocumentManager(FileCodec? codec = null, FilePersistenceService? persistence = null)
     {
@@ -114,13 +115,16 @@ public sealed class DocumentManager : IDisposable
     /// program has changed it since, unless the user agreed to replace that exact version
     /// (<see cref="SaveResult.ExternalConflict"/>). A file that is gone is written back as usual.
     /// </summary>
-    public async Task<SaveResult> SaveAsync(DocumentSession document, CancellationToken cancellationToken = default)
+    /// <param name="stillWanted">Asked once the save's turn comes, before the text is taken: a save
+    /// queued behind another one may no longer be wanted by then (the user chose not to save). It runs
+    /// on a pool thread, so it may only read thread-safe state. False → <see cref="SaveResult.Withdrawn"/>.</param>
+    public async Task<SaveResult> SaveAsync(DocumentSession document, Func<bool>? stillWanted = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(document);
         BeginSave(document);
         try
         {
-            return await SaveCoreAsync(document, checkDisk: true, cancellationToken).ConfigureAwait(false);
+            return await SaveCoreAsync(document, checkDisk: true, cancellationToken, stillWanted).ConfigureAwait(false);
         }
         finally
         {
@@ -161,7 +165,7 @@ public sealed class DocumentManager : IDisposable
         }
     }
 
-    private async Task<SaveResult> SaveCoreAsync(DocumentSession document, bool checkDisk, CancellationToken cancellationToken)
+    private async Task<SaveResult> SaveCoreAsync(DocumentSession document, bool checkDisk, CancellationToken cancellationToken, Func<bool>? stillWanted = null)
     {
         ArgumentNullException.ThrowIfNull(document);
         if (document.FilePath is null)
@@ -171,10 +175,15 @@ public sealed class DocumentManager : IDisposable
 
         var gate = GetSaveGate(document.SessionId);
         var entered = false;
+        Interlocked.Increment(ref _writesInFlight);
         try
         {
             await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
             entered = true;
+            if (stillWanted is not null && !stillWanted())
+            {
+                return SaveResult.Withdrawn;
+            }
             if (checkDisk && document.FilePath is { } path && File.Exists(path) &&
                 !document.MayOverwrite(FileFingerprint.Read(path)))
             {
@@ -198,6 +207,21 @@ public sealed class DocumentManager : IDisposable
             {
                 gate.Release();
             }
+            Interlocked.Decrement(ref _writesInFlight);
+        }
+    }
+
+    /// <summary>
+    /// Waits, up to <paramref name="timeout"/>, until no file write is under way. Quitting calls this
+    /// before tearing down, so a save already started (an auto-save, a Save As) finishes its write.
+    /// Only the write itself is waited for, not what the UI does after it, which needs the UI thread.
+    /// </summary>
+    public async Task WaitForWritesAsync(TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (Volatile.Read(ref _writesInFlight) > 0 && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(25).ConfigureAwait(false);
         }
     }
 
@@ -308,14 +332,14 @@ public sealed class DocumentManager : IDisposable
             document.Dispose();
         }
 
-        foreach (var gate in _saveGates.Values)
-        {
-            gate.Dispose();
-        }
-
+        // The save gates are not disposed: a write still finishing would release one after this and
+        // throw. They hold no wait handle (AvailableWaitHandle is never used), so dropping them is enough.
         _documents.Clear();
         _views.Clear();
-        _saveGates.Clear();
+        lock (_saveGates)
+        {
+            _saveGates.Clear();
+        }
     }
 
     public static string CanonicalizePath(string path)
