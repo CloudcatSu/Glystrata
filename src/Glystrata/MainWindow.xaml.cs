@@ -2154,7 +2154,7 @@ public partial class MainWindow : Window
                 OwnerFor(view),
                 _localization,
                 _localization.Get("dialog.unsavedTitle"),
-                _localization.Get("dialog.unsavedMessage"),
+                _localization.AboutDocument(view.Document, _localization.Get("dialog.unsavedMessage")),
                 _localization.Get("file.save"),
                 _localization.Get("dialog.dontSave"),
                 _localization.Get("dialog.cancel"));
@@ -3036,7 +3036,7 @@ public partial class MainWindow : Window
                 _localization,
                 _localization.Get("dialog.externalChangeTitle"),
                 // Named, as on the Mac: the sweep can ask about a tab that is not the one in front.
-                $"{Path.GetFileName(path)}\n\n{_localization.Get("dialog.externalChangeMessage")}",
+                _localization.AboutDocument(document, _localization.Get("dialog.externalChangeMessage")),
                 _localization.Get("dialog.reload"),
                 _localization.Get("dialog.compare"),
                 _localization.Get("dialog.keepLocal"));
@@ -3047,7 +3047,7 @@ public partial class MainWindow : Window
                     OwnerFor(document),
                     _localization,
                     _localization.Get("dialog.externalChangeTitle"),
-                    _localization.Get("dialog.reloadDiscardMessage"),
+                    _localization.AboutDocument(document, _localization.Get("dialog.reloadDiscardMessage")),
                     _localization.Get("dialog.reload"),
                     _localization.Get("dialog.cancel"));
                 if (confirm != 0)
@@ -3633,11 +3633,28 @@ public partial class MainWindow : Window
         var discarded = new HashSet<DocumentSession>();
         while (_documents.Documents.FirstOrDefault(candidate => candidate.IsModified && !discarded.Contains(candidate)) is { } document)
         {
+            // Bring the document asked about to the front (its tab, and its floating window if it has
+            // one), as on the Mac; the message names it as well.
+            // A tab in the main window first, as OwnerFor picks; the same view decides focus and owner.
+            var view = MainLayoutViews.FirstOrDefault(candidate => ReferenceEquals(candidate.Document, document))
+                ?? _documents.Views.FirstOrDefault(candidate => ReferenceEquals(candidate.Document, document));
+            var owner = view is null ? this : OwnerFor(view);
+            if (view is not null)
+            {
+                FocusView(view);
+            }
+            if (owner.WindowState == WindowState.Minimized)
+            {
+                // Closed from the taskbar while minimized: the question must be on screen. Natively,
+                // so a window minimized from maximized comes back maximized.
+                WindowActivation.RestoreAndRaise(new WindowInteropHelper(owner).Handle);
+                owner.Activate();
+            }
             var choice = MessageDialogs.Show(
-                this,
+                owner,
                 _localization,
                 _localization.Get("dialog.unsavedTitle"),
-                _localization.Get("dialog.unsavedMessage"),
+                _localization.AboutDocument(document, _localization.Get("dialog.unsavedMessage")),
                 _localization.Get("file.save"),
                 _localization.Get("dialog.dontSave"),
                 _localization.Get("dialog.cancel"));

@@ -17,6 +17,29 @@ internal static class AuditVerification
         SaveAsTarget(directory);
         SnapshotSidecarKinds(directory);
         SaveRaces(directory);
+        DialogNames(directory);
+    }
+
+    /// <summary>Questions about one document name it first: "name\n\nmessage", the name as on its tab
+    /// (no modified mark), "Untitled" in the interface language for a document never saved.</summary>
+    private static void DialogNames(string directory)
+    {
+        var path = Path.Combine(directory, "命名測試.md");
+        File.WriteAllText(path, "text");
+        using var manager = new DocumentManager();
+        var named = manager.Open(path);
+        named.TextDocument.Text = "edited";
+        var untitled = manager.CreateUntitled(Guid.NewGuid(), null).Document;
+        untitled.TextDocument.Text = "new";
+
+        var localization = new Glystrata.Services.LocalizationService();
+        var message = localization.Get("dialog.unsavedMessage");
+        VerificationAssert.Equal($"命名測試.md\n\n{message}", localization.AboutDocument(named, message), "有檔名的文件：訊息應為「檔名、空一行、原訊息」，不含修改標記。");
+        VerificationAssert.Equal($"未命名\n\n{message}", localization.AboutDocument(untitled, message), "未命名文件應以「未命名」開頭。");
+        localization.Apply(Glystrata.Core.Persistence.AppLanguage.English);
+        var english = localization.Get("dialog.reloadDiscardMessage");
+        VerificationAssert.Equal($"Untitled\n\n{english}", localization.AboutDocument(untitled, english), "英文介面的未命名文件應以 Untitled 開頭。");
+        VerificationAssert.Equal($"命名測試.md\n\n{english}", localization.AboutDocument(named, english), "英文介面下檔名不翻譯。");
     }
 
     /// <summary>Codex round 2: a keystroke during a save stays unsaved, quitting mid-write does not throw,
