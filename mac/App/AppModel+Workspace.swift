@@ -241,14 +241,18 @@ extension AppModel {
 
     /// Every save goes through here so the external-change check can tell the app's own writes
     /// from someone else's.
-    func performSave(_ document: DocumentSession, to newPath: String? = nil) async -> SaveResult {
+    func performSave(
+        _ document: DocumentSession,
+        to newPath: String? = nil,
+        stillWanted: (@MainActor () -> Bool)? = nil
+    ) async -> SaveResult {
         let id = document.sessionID
         savesInFlight[id, default: 0] += 1
         let result: SaveResult
         if let newPath {
             result = await documents.saveAs(document, to: newPath)
         } else {
-            result = await documents.save(document)
+            result = await documents.save(document, stillWanted: stillWanted)
         }
         if let count = savesInFlight[id] {
             savesInFlight[id] = count > 1 ? count - 1 : nil
@@ -302,7 +306,14 @@ extension AppModel {
                 return
             }
 
-            let result = await self.performSave(document)
+            // Asked again when the save's turn comes: it may wait behind another save, and the
+            // user may discard these edits on quitting meanwhile.
+            let result = await self.performSave(document) { [weak self] in
+                self?.discardedOnQuit[id] == nil
+            }
+            if result.isCancelled {
+                return
+            }
             if result.isExternalConflict {
                 // Changed on disk between the check and the write; the timer asks about it next.
                 return
@@ -532,6 +543,12 @@ extension AppModel {
         while let document = documents.documents.first(where: isUnsettled) {
             guard let view = documents.views.first(where: { $0.document === document }) else {
                 skipped.insert(document.sessionID)
+                continue
+            }
+            // A save already under way finishes first: what it writes is on disk whatever the
+            // answer, and it may leave nothing to ask about.
+            await documents.finishSaves(of: document)
+            guard isUnsettled(document) else {
                 continue
             }
             // Bring the document in question to the front, so the question has a subject.

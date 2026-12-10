@@ -72,6 +72,8 @@ public struct SaveResult: Equatable, Sendable {
     /// Nothing was written because the file on disk had been changed by another program and the
     /// user has not agreed to replace that version.
     public var isExternalConflict = false
+    /// Nothing was written because the caller no longer wanted the save by the time its turn came.
+    public var isCancelled = false
 
     public static func failed(_ message: String) -> SaveResult {
         SaveResult(success: false, errorMessage: message, fingerprint: nil)
@@ -87,6 +89,9 @@ public struct SaveResult: Equatable, Sendable {
 
     public static let externalConflict = SaveResult(
         success: false, errorMessage: nil, fingerprint: nil, isExternalConflict: true)
+
+    public static let cancelled = SaveResult(
+        success: false, errorMessage: nil, fingerprint: nil, isCancelled: true)
 }
 
 /// One open document's content and save state, shared by every tab showing it.
