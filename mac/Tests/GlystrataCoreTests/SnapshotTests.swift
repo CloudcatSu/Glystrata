@@ -396,6 +396,39 @@ import Testing
         #expect(FileManager.default.fileExists(atPath: root.file("settings.md.gss")))
     }
 
+    @Test(arguments: [
+        "{ \"schemaVersion\": 1, \"SchemaVersion\": 2, \"snapshots\": [] }",
+        "{ \"SchemaVersion\": 1, \"schemaVersion\": 2, \"snapshots\": [] }",
+        "{ \"schemaVersion\": 1.5, \"snapshots\": [] }",
+    ])
+    func everySpellingAndFractionOfTheVersionCounts(_ content: String) async throws {
+        let root = try TemporaryDirectory()
+        let path = try root.write("x", to: "versions.md")
+        try root.write(content, to: "versions.md.gss")
+        await #expect(throws: GlystrataError.snapshotSidecarTooNew) { try await SnapshotService().deleteAll(path) }
+        #expect(try readText(root.file("versions.md.gss")) == content)
+    }
+
+    @Test func utf16SidecarsAreReadAsTextAndStillStrict() async throws {
+        let root = try TemporaryDirectory()
+        let snapshots = SnapshotService()
+        func write(_ text: String, bom: [UInt8], encoding: String.Encoding, as name: String) throws -> String {
+            let path = try root.write("x", to: name)
+            try (Data(bom) + text.data(using: encoding)!).write(to: URL(fileURLWithPath: path + ".gss"))
+            return path
+        }
+
+        let loose = "{ \"schemaVersion\": 1, \"snapshots\": [], }"
+        let littleEndian = try write(loose, bom: [0xFF, 0xFE], encoding: .utf16LittleEndian, as: "le.md")
+        let bigEndian = try write(loose, bom: [0xFE, 0xFF], encoding: .utf16BigEndian, as: "be.md")
+        await #expect(throws: GlystrataError.corruptSnapshotSidecar) { try await snapshots.list(littleEndian) }
+        await #expect(throws: GlystrataError.corruptSnapshotSidecar) { try await snapshots.list(bigEndian) }
+
+        let strict = "{ \"schemaVersion\": 1, \"snapshots\": [] }"
+        let valid = try write(strict, bom: [0xFF, 0xFE], encoding: .utf16LittleEndian, as: "valid.md")
+        #expect(try await snapshots.list(valid).isEmpty)
+    }
+
     @Test func anUnreadableSidecarIsNeitherMovedNorHidden() throws {
         let root = try TemporaryDirectory()
         let path = try root.write("x", to: "locked.md")

@@ -47,6 +47,7 @@ struct SnapshotHistoryView: View {
                 Button(localization.get("file.createSnapshot")) {
                     Task { await history.createSnapshot() }
                 }
+                .disabled(history.loadFailed)
                 Button(localization.get("snapshot.compare")) {
                     history.compareSelected()
                 }

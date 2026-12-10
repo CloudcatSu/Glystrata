@@ -182,6 +182,22 @@ import Testing
         #expect(!document.mayOverwrite(theirs))
     }
 
+    @Test func aReadTakesItsFingerprintFromTheFileItRead() throws {
+        let root = try TemporaryDirectory()
+        let path = try root.write("content", to: "read.md")
+        let decoded = try FileCodec().read(path: path)
+        // The same way of reading the fingerprint as every later check, so nothing differs by rounding.
+        #expect(decoded.fingerprint == (try FileFingerprint.read(path: path)))
+        #expect(decoded.fingerprint.length == 7)
+
+        #expect(throws: CocoaError.self) { try FileFingerprint.read(path: root.file("missing.md")) }
+        do {
+            _ = try FileFingerprint.read(path: root.file("missing.md"))
+        } catch let error as CocoaError {
+            #expect(error.code == .fileReadNoSuchFile)
+        }
+    }
+
     @Test func savingAFileThatWasDeletedPutsItBack() async throws {
         let root = try TemporaryDirectory()
         let path = try root.write("original", to: "deleted.md")

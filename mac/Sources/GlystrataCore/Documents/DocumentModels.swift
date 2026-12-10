@@ -23,11 +23,37 @@ public struct FileFingerprint: Codable, Equatable, Sendable {
         self.lastWriteTimeUtc = lastWriteTimeUtc
     }
 
+    /// A file that is not there throws `CocoaError.fileReadNoSuchFile`; one that cannot be looked
+    /// at throws a POSIX error.
     public static func read(path: String) throws -> FileFingerprint {
-        let attributes = try FileManager.default.attributesOfItem(atPath: path)
-        let length = (attributes[.size] as? NSNumber)?.int64Value ?? 0
-        let modified = attributes[.modificationDate] as? Date ?? Date(timeIntervalSince1970: 0)
-        return FileFingerprint(length: length, lastWriteTimeUtc: modified)
+        var info = stat()
+        guard stat(path, &info) == 0 else {
+            throw statError(path)
+        }
+        return FileFingerprint(info)
+    }
+
+    /// The fingerprint of a file already open, so it describes exactly the bytes read through it
+    /// even if the path is replaced meanwhile.
+    public static func read(descriptor: Int32, path: String) throws -> FileFingerprint {
+        var info = stat()
+        guard fstat(descriptor, &info) == 0 else {
+            throw statError(path)
+        }
+        return FileFingerprint(info)
+    }
+
+    private init(_ info: stat) {
+        let modified = TimeInterval(info.st_mtimespec.tv_sec) + TimeInterval(info.st_mtimespec.tv_nsec) / 1_000_000_000
+        self.init(length: Int64(info.st_size), lastWriteTimeUtc: Date(timeIntervalSince1970: modified))
+    }
+
+    private static func statError(_ path: String) -> Error {
+        let code = errno
+        if code == ENOENT {
+            return CocoaError(.fileReadNoSuchFile, userInfo: [NSFilePathErrorKey: path])
+        }
+        return NSError(domain: NSPOSIXErrorDomain, code: Int(code), userInfo: [NSFilePathErrorKey: path])
     }
 }
 

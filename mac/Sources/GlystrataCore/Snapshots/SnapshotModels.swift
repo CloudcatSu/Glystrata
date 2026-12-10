@@ -64,20 +64,28 @@ struct SnapshotSidecar: Codable {
     /// Reads a file found where a sidecar should be, telling a real sidecar apart from an exported
     /// settings file (same `.gss` extension, marked by `kind`) and from a newer format. Strict JSON,
     /// as on Windows: only the apps write sidecars, and they write no comments.
-    static func decode(_ data: Data) throws -> SnapshotSidecar {
-        guard !CoreJSON.hasTrailingComma(data),
-              let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+    static func decode(_ raw: Data) throws -> SnapshotSidecar {
+        // Text first, by its byte order mark, as the Windows build reads it; every check after
+        // this works on the same UTF-8 copy.
+        guard let text = CoreJSON.decodeText(raw), !CoreJSON.hasTrailingComma(text) else {
             throw GlystrataError.corruptSnapshotSidecar
         }
-        // Field names in any case, as the Windows build reads them.
-        func field(_ name: String) -> Any? {
-            object.first { $0.key.caseInsensitiveCompare(name) == .orderedSame }?.value
+        let data = Data(text.utf8)
+        guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            throw GlystrataError.corruptSnapshotSidecar
         }
-        if field("kind") != nil {
+        // Field names in any case, as the Windows build reads them; every spelling counts.
+        func fields(_ name: String) -> [Any] {
+            object.filter { $0.key.caseInsensitiveCompare(name) == .orderedSame }.map(\.value)
+        }
+        if !fields("kind").isEmpty {
             throw GlystrataError.notSnapshotSidecar
         }
-        if let version = field("schemaVersion") as? NSNumber, version.intValue > supportedSchemaVersion {
-            throw GlystrataError.snapshotSidecarTooNew
+        for version in fields("schemaVersion").compactMap({ $0 as? NSNumber }) {
+            // A fraction is no version this build knows either; it is not rounded down to one.
+            if version.doubleValue != version.doubleValue.rounded() || version.doubleValue > Double(supportedSchemaVersion) {
+                throw GlystrataError.snapshotSidecarTooNew
+            }
         }
         let decoder = CoreJSON.makeDecoder()
         decoder.allowsJSON5 = false

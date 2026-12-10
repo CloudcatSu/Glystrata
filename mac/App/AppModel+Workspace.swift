@@ -287,7 +287,7 @@ extension AppModel {
                 return
             }
             self.autoSaveTasks[id] = nil
-            guard document.isModified, document.filePath != nil else {
+            guard document.isModified, document.filePath != nil, self.discardedOnQuit[id] == nil else {
                 return
             }
             // Not underneath a question: its answer may be to throw these edits away.
@@ -399,10 +399,17 @@ extension AppModel {
     @discardableResult
     func resolveExternalChange(of document: DocumentSession, askingAgain: Bool = false) -> ExternalChangeChoice? {
         let id = document.sessionID
-        guard let path = document.filePath,
-              savesInFlight[id] == nil,
-              let current = try? FileFingerprint.read(path: path),
-              !document.mayOverwrite(current) else {
+        guard let path = document.filePath else {
+            pendingExternalChanges[id] = nil
+            return nil
+        }
+        // While a save is being written, or the file is away or cannot be looked at, an open
+        // question stays open: a file moved aside and back is the same version already asked
+        // about. Auto-save keeps waiting on it; a manual save goes on and the save itself decides.
+        guard savesInFlight[id] == nil, let current = try? FileFingerprint.read(path: path) else {
+            return pendingExternalChanges[id] != nil && !askingAgain ? .undecided : nil
+        }
+        guard !document.mayOverwrite(current) else {
             if pendingExternalChanges[id] != nil {
                 pendingExternalChanges[id] = nil
             }
@@ -469,8 +476,11 @@ extension AppModel {
             return .reload
         case .alertSecondButtonReturn:
             return .compare
-        default:
+        case .alertThirdButtonReturn:
             return .keepLocal
+        default:
+            // Anything unexpected leaves the question open; only a deliberate click overwrites.
+            return .undecided
         }
     }
 
@@ -505,10 +515,23 @@ extension AppModel {
     func resolveUnsavedDocuments() async -> Bool {
         // Round again until nothing is left: typing can go on while a save is written, including
         // in a document already asked about.
-        var settled = Set<UUID>()
-        while let document = documents.documents.first(where: { $0.isModified && !settled.contains($0.sessionID) }) {
+        var skipped = Set<UUID>()
+        var proceeding = false
+        defer {
+            if !proceeding {
+                discardedOnQuit.removeAll()
+            }
+        }
+        // A document whose edits were discarded is asked about again only if it changed since.
+        func isUnsettled(_ document: DocumentSession) -> Bool {
+            guard document.isModified, !skipped.contains(document.sessionID) else {
+                return false
+            }
+            return discardedOnQuit[document.sessionID].map { $0 != document.text } ?? true
+        }
+        while let document = documents.documents.first(where: isUnsettled) {
             guard let view = documents.views.first(where: { $0.document === document }) else {
-                settled.insert(document.sessionID)
+                skipped.insert(document.sessionID)
                 continue
             }
             // Bring the document in question to the front, so the question has a subject.
@@ -519,15 +542,19 @@ extension AppModel {
 
             switch confirmUnsavedChanges() {
             case .save:
+                discardedOnQuit[document.sessionID] = nil
                 guard await save(view), !document.isModified else {
                     return false
                 }
             case .discard:
-                settled.insert(document.sessionID)
+                // Nothing may write these edits now, not even an auto-save already waiting.
+                discardedOnQuit[document.sessionID] = document.text
+                autoSaveTasks.removeValue(forKey: document.sessionID)?.cancel()
             case .cancel:
                 return false
             }
         }
+        proceeding = true
         return true
     }
 

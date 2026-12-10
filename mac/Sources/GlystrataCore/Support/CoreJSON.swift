@@ -31,36 +31,51 @@ enum CoreJSON {
         return decoder
     }
 
+    /// The text of a JSON file, by its byte order mark: UTF-8 (with or without one), UTF-16 LE or
+    /// BE. Nil when the bytes are not valid in that encoding.
+    static func decodeText(_ data: Data) -> String? {
+        if data.starts(with: [0xEF, 0xBB, 0xBF]) {
+            return String(data: data.dropFirst(3), encoding: .utf8)
+        }
+        if data.starts(with: [0xFF, 0xFE]) {
+            return String(data: data.dropFirst(2), encoding: .utf16LittleEndian)
+        }
+        if data.starts(with: [0xFE, 0xFF]) {
+            return String(data: data.dropFirst(2), encoding: .utf16BigEndian)
+        }
+        return String(data: data, encoding: .utf8)
+    }
+
     /// Foundation's parser accepts a comma before `]` or `}` even with JSON5 off; strict JSON, and
     /// System.Text.Json by default, does not.
-    static func hasTrailingComma(_ data: Data) -> Bool {
+    static func hasTrailingComma(_ text: String) -> Bool {
         var inString = false
         var escaped = false
         var pendingComma = false
-        for byte in data {
+        for scalar in text.unicodeScalars {
             if inString {
                 if escaped {
                     escaped = false
-                } else if byte == UInt8(ascii: "\\") {
+                } else if scalar == "\\" {
                     escaped = true
-                } else if byte == UInt8(ascii: "\"") {
+                } else if scalar == "\"" {
                     inString = false
                 }
                 continue
             }
-            switch byte {
-            case UInt8(ascii: " "), UInt8(ascii: "\t"), UInt8(ascii: "\n"), UInt8(ascii: "\r"):
+            switch scalar {
+            case " ", "\t", "\n", "\r":
                 continue
-            case UInt8(ascii: "]"), UInt8(ascii: "}"):
+            case "]", "}":
                 if pendingComma {
                     return true
                 }
-            case UInt8(ascii: "\""):
+            case "\"":
                 inString = true
             default:
                 break
             }
-            pendingComma = byte == UInt8(ascii: ",")
+            pendingComma = scalar == ","
         }
         return false
     }
