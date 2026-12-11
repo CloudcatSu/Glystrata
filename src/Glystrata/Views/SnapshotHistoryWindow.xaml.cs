@@ -11,6 +11,9 @@ public partial class SnapshotHistoryWindow : Window
     private readonly int _maxSnapshots;
     private bool _suppressSelectionEvent;
     private bool _closingAfterNoteSave;
+    private bool _shown;
+    private bool _closed;
+    private string? _pendingMessage;
 
     public SnapshotHistoryWindow(DocumentViewState view, ISnapshotService snapshots, LocalizationService localization, int maxSnapshots)
     {
@@ -31,6 +34,15 @@ public partial class SnapshotHistoryWindow : Window
             }
         };
         _localization.LanguageChanged += Localization_LanguageChanged;
+        ContentRendered += (_, _) =>
+        {
+            _shown = true;
+            if (_pendingMessage is { } message)
+            {
+                _pendingMessage = null;
+                InformWhenShown(message);
+            }
+        };
         RefreshAsync();
     }
 
@@ -96,6 +108,8 @@ public partial class SnapshotHistoryWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        _closed = true;
+        _pendingMessage = null;
         _localization.LanguageChanged -= Localization_LanguageChanged;
         base.OnClosed(e);
     }
@@ -130,17 +144,37 @@ public partial class SnapshotHistoryWindow : Window
             UpdateButtons(SelectedSnapshot is not null);
             DeleteAllButton.IsEnabled = entries.Count > 0;
             CreateSnapshotButton.IsEnabled = true;
+            // A failure from an earlier refresh that never got on screen no longer applies.
+            _pendingMessage = null;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
         {
-            MessageDialogs.Inform(this, _localization, _localization.Get("snapshot.title"), _localization.Describe(exception));
             UpdateButtons(false);
             // Creating a snapshot would only hit the same file again and fail.
             CreateSnapshotButton.IsEnabled = false;
             // A damaged history may still be deleted (after the usual confirmation): it is the way out
             // of one that will not open. Anything else that could not be read is left alone.
             DeleteAllButton.IsEnabled = exception is SnapshotSidecarException { Problem: SnapshotSidecarProblem.Corrupt };
+            InformWhenShown(_localization.Describe(exception));
         }
+    }
+
+    /// <summary>The first refresh runs from the constructor, and a read that fails at once (a locked
+    /// file) lands here before the window is on screen. A window never shown, or already closed, cannot
+    /// own a dialog: the message waits until this one has been drawn (only the latest one), and is
+    /// dropped once the window has closed.</summary>
+    private void InformWhenShown(string message)
+    {
+        if (_closed)
+        {
+            return;
+        }
+        if (!_shown)
+        {
+            _pendingMessage = message;
+            return;
+        }
+        MessageDialogs.Inform(this, _localization, _localization.Get("snapshot.title"), message);
     }
 
     private static string FormatTimestamp(SnapshotInfo snapshot) =>

@@ -18,6 +18,84 @@ internal static class AuditVerification
         SnapshotSidecarKinds(directory);
         SaveRaces(directory);
         DialogNames(directory);
+        LockedSidecarHistory(directory);
+    }
+
+    /// <summary>Opening the snapshot history of a document whose .gss another program holds locked: the
+    /// read fails before the window is on screen, which used to put up the message with a never-shown
+    /// owner and bring the app down. The window must open with every button off, the message waiting.</summary>
+    private static void LockedSidecarHistory(string directory)
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                LockedSidecarHistoryOnSta(directory);
+            }
+            catch (Exception exception)
+            {
+                failure = exception;
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        if (failure is not null)
+        {
+            throw new InvalidOperationException(failure.Message, failure);
+        }
+    }
+
+    private static void LockedSidecarHistoryOnSta(string directory)
+    {
+        var application = System.Windows.Application.Current ?? new System.Windows.Application();
+        // The window's title bar loads the app's icon from "pack://application:", which means the
+        // resource assembly. WPF fixes that to the running exe (this one) before any code can set it, so
+        // point it at the app assembly directly.
+        typeof(System.Windows.Application)
+            .GetField("_resourceAssembly", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
+            .SetValue(null, typeof(Glystrata.Views.SnapshotHistoryWindow).Assembly);
+        // The app's styles, as App.xaml merges them.
+        application.Resources.MergedDictionaries.Add(new System.Windows.ResourceDictionary
+        {
+            Source = new Uri("pack://application:,,,/Glystrata;component/Resources/Themes/Light.xaml")
+        });
+        var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+        SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext(dispatcher));
+        Exception? unhandled = null;
+        dispatcher.UnhandledException += (_, e) =>
+        {
+            unhandled ??= e.Exception;
+            e.Handled = true;
+        };
+
+        var path = Path.Combine(directory, "locked-history.md");
+        File.WriteAllText(path, "text");
+        var sidecar = SnapshotSidecarStore.GetSidecarPath(path);
+        File.WriteAllText(sidecar, "{\"schemaVersion\":1,\"snapshots\":[]}");
+        var before = File.ReadAllBytes(sidecar);
+        using var manager = new DocumentManager();
+        var view = manager.OpenView(path, Guid.NewGuid());
+
+        Glystrata.Views.SnapshotHistoryWindow window;
+        using (new FileStream(sidecar, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            window = new Glystrata.Views.SnapshotHistoryWindow(view, new SnapshotService(), new Glystrata.Services.LocalizationService(), 20);
+            // Let anything the first refresh posted run.
+            var frame = new System.Windows.Threading.DispatcherFrame();
+            dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ContextIdle, () => frame.Continue = false);
+            System.Windows.Threading.Dispatcher.PushFrame(frame);
+        }
+
+        VerificationAssert.True(unhandled is null, $"快照檔被鎖住時開快照紀錄不應丟出例外（App 會當掉）：{unhandled?.Message}");
+        foreach (var name in new[] { "DeleteAllButton", "CreateSnapshotButton", "CompareButton", "RestoreButton", "DeleteButton" })
+        {
+            var button = (System.Windows.Controls.Button)window.FindName(name);
+            VerificationAssert.True(!button.IsEnabled, $"快照檔讀不到時 {name} 應停用。");
+        }
+        window.Close();
+        VerificationAssert.True(before.AsSpan().SequenceEqual(File.ReadAllBytes(sidecar)), "讀不到的快照檔內容不應被改動。");
     }
 
     /// <summary>Questions about one document name it first: "name\n\nmessage", the name as on its tab
