@@ -19,6 +19,7 @@ internal static class AuditVerification
         SaveRaces(directory);
         DialogNames(directory);
         LockedSidecarHistory(directory);
+        LockedSidecarMessage(directory);
     }
 
     /// <summary>Opening the snapshot history of a document whose .gss another program holds locked: the
@@ -45,6 +46,36 @@ internal static class AuditVerification
         {
             throw new InvalidOperationException(failure.Message, failure);
         }
+    }
+
+    /// <summary>A .gss another program holds open exclusively is described in the interface language,
+    /// not with .NET's English "being used by another process".</summary>
+    private static void LockedSidecarMessage(string directory)
+    {
+        var path = Path.Combine(directory, "locked-message.md");
+        File.WriteAllText(path, "text");
+        var sidecar = SnapshotSidecarStore.GetSidecarPath(path);
+        File.WriteAllText(sidecar, "{\"schemaVersion\":1,\"snapshots\":[]}");
+        Exception? failure = null;
+        using (new FileStream(sidecar, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            try
+            {
+                new SnapshotService().ListAsync(path).GetAwaiter().GetResult();
+            }
+            catch (Exception exception)
+            {
+                failure = exception;
+            }
+        }
+
+        VerificationAssert.True(failure is IOException, $"鎖住的快照檔應讀取失敗（IOException）：{failure?.GetType().Name}");
+        var localization = new Glystrata.Services.LocalizationService();
+        VerificationAssert.Equal(localization.Get("error.snapshotSidecarLocked"), localization.Describe(failure!), "鎖住的快照檔應顯示中文訊息。");
+        VerificationAssert.True(localization.Describe(failure!).Contains("另一個程式"), "中文訊息應說明被另一個程式使用。");
+        localization.Apply(Glystrata.Core.Persistence.AppLanguage.English);
+        VerificationAssert.True(localization.Describe(failure!).StartsWith("The snapshot file (.gss) is locked"), "英文介面應顯示英文版訊息。");
+        VerificationAssert.Equal("other", localization.Describe(new IOException("other")), "其他 IOException 仍顯示原訊息。");
     }
 
     private static void LockedSidecarHistoryOnSta(string directory)

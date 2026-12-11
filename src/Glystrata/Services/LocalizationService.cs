@@ -229,6 +229,7 @@ public sealed class LocalizationService
                 ["error.save"] = "儲存檔案失敗",
                 ["error.saveTargetOpenElsewhere"] = "這個檔案正在另一個分頁中編輯，請先關閉那個分頁再另存到這裡。",
                 ["error.snapshotSidecarCorrupt"] = "快照檔案格式損壞。",
+                ["error.snapshotSidecarLocked"] = "快照檔（.gss）正被另一個程式獨占使用，Glystrata 現在無法讀寫它，也沒有變更它。請關閉那個程式後再試一次。",
                 ["error.notSnapshotSidecar"] = "文件旁邊同名的 .gss 檔案不是快照檔（可能是匯出的設定檔），Glystrata 沒有變更它。請把那個檔案改名或移走。",
                 ["error.snapshotSidecarTooNew"] = "這份文件的快照檔是較新版本的 Glystrata 建立的，這個版本無法安全修改它。請更新 Glystrata。",
                 ["document.untitled"] = "未命名",
@@ -458,6 +459,7 @@ public sealed class LocalizationService
                 ["error.save"] = "Failed to save file",
                 ["error.saveTargetOpenElsewhere"] = "This file is being edited in another tab. Close that tab before saving over it.",
                 ["error.snapshotSidecarCorrupt"] = "The snapshot file is damaged.",
+                ["error.snapshotSidecarLocked"] = "The snapshot file (.gss) is locked by another program, so Glystrata can't read or write it right now and has left it unchanged. Close that program and try again.",
                 ["error.notSnapshotSidecar"] = "The .gss file beside this document is not a snapshot file (it may be exported settings), so Glystrata left it unchanged. Rename or move that file.",
                 ["error.snapshotSidecarTooNew"] = "This document's snapshot file was made by a newer Glystrata, which this version cannot safely change. Update Glystrata.",
                 ["document.untitled"] = "Untitled",
@@ -476,13 +478,19 @@ public sealed class LocalizationService
             ? value
             : key;
 
-    /// <summary>The message to show for <paramref name="exception"/>: the interface-language text where
-    /// the table has one, otherwise the exception's own message.</summary>
+    private const int SharingViolation = unchecked((int)0x80070020);
+    private const int LockViolation = unchecked((int)0x80070021);
+
+    /// <summary>The message to show for a snapshot-file <paramref name="exception"/>: the interface-language
+    /// text where the table has one, otherwise the exception's own message. A file another program holds
+    /// open exclusively (sharing or lock violation) gets its own text; .NET's message for it is English
+    /// whatever the interface language.</summary>
     public string Describe(Exception exception) => exception switch
     {
         SnapshotSidecarException { Problem: SnapshotSidecarProblem.NotSnapshotSidecar } => Get("error.notSnapshotSidecar"),
         SnapshotSidecarException { Problem: SnapshotSidecarProblem.TooNew } => Get("error.snapshotSidecarTooNew"),
         SnapshotSidecarException => Get("error.snapshotSidecarCorrupt"),
+        IOException { HResult: SharingViolation or LockViolation } => Get("error.snapshotSidecarLocked"),
         _ => exception.Message
     };
 
