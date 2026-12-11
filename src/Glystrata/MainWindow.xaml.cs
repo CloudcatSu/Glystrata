@@ -2028,6 +2028,8 @@ public partial class MainWindow : Window
             {
                 Filter = _localization.SaveDocumentFilter,
                 FileName = view.Document.IsUntitled ? "untitled.md" : Path.GetFileName(view.Document.FilePath),
+                // Where the document already is, as on the Mac; Windows would open its last-used folder.
+                InitialDirectory = view.Document.IsUntitled ? null : Path.GetDirectoryName(view.Document.FilePath),
                 Title = _localization.Get("file.saveAs"),
                 OverwritePrompt = true
             };
@@ -3587,6 +3589,8 @@ public partial class MainWindow : Window
         {
             Filter = _localization.SaveDocumentFilter,
             FileName = document.IsUntitled ? "untitled.md" : Path.GetFileName(document.FilePath),
+            // Where the document already is, as on the Mac; Windows would open its last-used folder.
+            InitialDirectory = document.IsUntitled ? null : Path.GetDirectoryName(document.FilePath),
             Title = _localization.Get("file.saveAs"),
             OverwritePrompt = true
         };
