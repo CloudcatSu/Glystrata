@@ -465,34 +465,28 @@ extension AppModel {
         return choice
     }
 
-    enum ExternalChangeChoice {
-        case reload
-        case compare
-        case keepLocal
-        /// Asked before and not settled; nothing may write over the other version yet.
-        case undecided
-    }
-
     private func askAboutExternalChange(of document: DocumentSession) -> ExternalChangeChoice {
         let alert = NSAlert()
         alert.messageText = localization.get("dialog.externalChangeTitle")
         alert.informativeText = DialogText.about(displayName(of: document), localization.get("dialog.externalChangeMessage"))
         alert.addButton(withTitle: localization.get("dialog.reload"))
         alert.addButton(withTitle: localization.get("dialog.compare"))
-        // No Escape key here: "keep local" allows overwriting the other version, which must be a
-        // deliberate click rather than a reflex dismissal.
+        // No button takes Escape: "keep local" allows overwriting the other version, which must
+        // be a deliberate click. Escape puts the question away instead, leaving it undecided, the
+        // same as closing the dialog on Windows.
         alert.addButton(withTitle: localization.get("dialog.keepLocal"))
-        switch alert.runModal() {
-        case .alertFirstButtonReturn:
-            return .reload
-        case .alertSecondButtonReturn:
-            return .compare
-        case .alertThirdButtonReturn:
-            return .keepLocal
-        default:
-            // Anything unexpected leaves the question open; only a deliberate click overwrites.
-            return .undecided
+        let escape = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard event.keyCode == 53, NSApp.modalWindow === alert.window else {
+                return event
+            }
+            NSApp.stopModal(withCode: .cancel)
+            return nil
         }
+        defer {
+            escape.map(NSEvent.removeMonitor)
+        }
+        let offset = alert.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+        return ExternalChangeChoice(button: (0..<3).contains(offset) ? offset : nil)
     }
 
     /// False when the file could not be read (gone, or in an encoding the app does not support);
